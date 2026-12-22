@@ -36,9 +36,15 @@ mcp = "https://trailnotes.example/api/mcp"
 id = "copperkettle"
 name = "Copper Kettle"
 domain = "copperkettle.example"
+[[calendars]]
+id = "work"
+name = "Work"
+[[calendars]]
+id = "home"
+name = "Home"
 """)
 import panel  # noqa: E402
-from panel import agents, ai, github, infra, n, pages, seo  # noqa: E402
+from panel import agenda, agents, ai, github, infra, n, pages, seo  # noqa: E402
 
 pages.socket.gethostname = lambda: "workstation"  # not even the name of this machine shows up
 
@@ -310,6 +316,28 @@ seo_site("trailnotes", "trailnotes.example", 1, ["Seven ridge walks for clear wi
          scheduled=((3.2, "Sunrise hikes under two hours"), (26, "Repairing a tent pole on the trail"), (49, "Five loops you can reach by train")), drafts=(("Rain gear compared", "en"), ("Hütten im Winter", "de"), ("Mapas sin conexión", "es")), revenue=True)
 seo_site("copperkettle", "copperkettle.example", .34, ["How long to steep oolong", "Roasting notes: December", "Cold brew without bitterness", "A teapot for one", "Storing tea at home", "Green tea at the right heat", "Gift boxes for tea people", "What first flush means", "Matcha without lumps", "Tea and cheese"],
          ["how long to steep oolong", "roasted oolong", "cold brew tea", "small teapot", "how to store tea", "green tea temperature", "tea gift box", "first flush meaning", "matcha lumps", "tea and cheese pairing"], scheduled=((20, "Winter blends, tasted"),))
+
+
+# ── calendar ────────────────────────────────────────────────────
+def event(title, day, hour, minutes, service="", place="", about="", by="", guests=0, series=False, unsure=False):
+    """`hour` None = the whole day; `day` counts from today."""
+    a = datetime.combine(today + timedelta(day), datetime.min.time())
+    s = a.timestamp() + (hour or 0) * HOUR
+    link = {"Google Meet": "https://meet.google.com/abc-defg-hij", "Zoom": "https://zoom.us/j/5550100"}.get(service, "")
+    return {"id": hexid(10), "s": int(s), "e": int(s + (minutes * 60 if hour is not None else DAY)), "day": hour is None, "series": series, "title": title, "place": place, "link": link,
+            "service": service, "about": about, "by": by, "guests": guests, "free": hour is None, "unsure": unsure}
+
+
+soon = (NOW + 11 * 60 - midnight) // 300 / 12  # starts in a few minutes, on a round time
+work = [event("Release review", 0, soon, 45, "Google Meet", about="What shipped this week, what waits for the next one.\nBring one screenshot each.", by="Nora Quill", guests=6)]
+work += [event("Team check-in", d, 9.5, 15, "Google Meet", guests=5, series=True) for d in range(-6, 34) if (today + timedelta(d)).weekday() in (0, 2, 4)]
+work += [event("Design critique", d, 14, 60, "Zoom", guests=4, series=True) for d in range(-6, 34) if (today + timedelta(d)).weekday() == 3]
+work += [event("Map provider call", 1, 11, 30, "Zoom", by="Ilan Brook", guests=3, unsure=True), event("Quarter planning", 6, 10, 120, "Google Meet", guests=9), event("Hiring sync", 8, 16, 30, "Google Meet", guests=3), event("Offsite", 15, None, 0, place="Lakeside Lodge")]
+home = [event("Dentist", 1, 11.25, 45, place="12 Elm Street"), event("Swimming class", 2, 18.5, 60, series=True), event("Swimming class", 9, 18.5, 60, series=True), event("Swimming class", 16, 18.5, 60, series=True), event("Maya's birthday", 4, None, 0),
+        event("Dinner with Theo", 5, 20, 120, place="Olive & Rye"), event("Ridge walk", 11, 8, 300, place="North car park"), event("Rent due", 13, None, 0), event("Lunch run", 0, 12.5, 40)]
+for k, name, evs in (("work", "Work", work), ("home", "Home", home)):
+    agenda.calendars[k] = {"name": name, "t": NOW, "ok": NOW, "error": None, "events": evs}
+agenda.merge()
 n.write_json(n.STATE / "update.json", {"t": int(NOW), "ok_at": int(NOW), "version": "demo", "kind": None, "error": None})
 
 if __name__ == "__main__":

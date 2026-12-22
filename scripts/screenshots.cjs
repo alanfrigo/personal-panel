@@ -8,6 +8,7 @@ const PAGES = ['today', 'ai', 'agents', 'infra', 'code', 'seo'];
 const wide = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
 const SHOTS = [
   ...PAGES.map((p) => [p, p, wide]),
+  ['calendar', 'today#calendar', wide],
   ['sheet', 'infra#site-atlas-docs', wide],
   ['search', 'today', wide, async (t) => { await t.keyboard.press('/'); await t.waitForTimeout(400); await t.keyboard.type('atlas'); }],
 ];

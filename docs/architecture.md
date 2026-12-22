@@ -45,8 +45,11 @@ The **collector** (Python, standard library plus `cryptography`) gathers the dat
 | | tailnet, processes | `tailscale status`, `/proc` | 1 min, 30 s |
 | | CPU, memory, network | `/proc` | 5 s |
 | `github.py` | repositories of organizations | GitHub's GraphQL, through `gh` | 5 min |
+| `agenda.py` | calendars, with repetitions and exceptions | each `.ics` link | 5 min |
 | `seo.py` | Search Console, Analytics, Raptive, feed, MCP | official APIs and the site itself | each source at its own pace (`SOURCES`) |
 | | visitors now | Analytics in real time | 1 min |
+
+Calendar reminders are the browser's job: `live.json` carries the events of the next 12 hours and `web/panel.js` shows a system notification through `web/sw.js`, which has no other role and caches nothing.
 
 `core.py` has what is shared (paths, HTTP, dates, numbers). `ui.py` has the visual blocks. `pages.py` builds the pages and the list of what needs you on Today. `i18n.py` picks the language.
 
@@ -55,6 +58,7 @@ The **collector** (Python, standard library plus `cryptography`) gathers the dat
 - **Read-only.** No collector writes to an external service or to the files of other programs. Other programs' SQLite is opened with `mode=ro`.
 - **Local and tailnet only.** The services listen on `127.0.0.1`. Do not use `tailscale funnel`.
 - **No secrets on the page or in the log.** In Dokploy, do not use routes that return environment variables (`application.one`, `compose.one`).
+- **A calendar link is a key.** It stays in `secrets/`, and errors about it never include the address.
 - **A failing source does not take the page down:** the last reading stays, with a notice.
 - **AI quotas without insisting.** Restarting does not repeat recent queries. If a service asks to wait, the dashboard waits 5 to 30 min, and only says so when the last reading is more than half an hour old.
 - **Missing is not an error.** A program that is not on the machine does not show up.

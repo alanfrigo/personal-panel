@@ -20,6 +20,10 @@ nine_router = true  # accounts signed in to 9router, if you use it
 # name = "Server 1"
 # url = "https://dokploy.example.com"
 
+# [[calendars]]            # created by: panel calendar Work
+# id = "work"
+# name = "Work"
+
 # [[seo]]
 # id = "example"
 # name = "My site"

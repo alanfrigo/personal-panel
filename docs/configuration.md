@@ -79,6 +79,19 @@ Search Console, Analytics and Raptive are matched by domain. Sites that the conn
 
 Posts are counted from `https://<domain>/sitemap.xml` with `post-sitemap` maps, the WordPress convention. Without them, only what is in the feed counts. `mcp` only works with a site that offers the tools `studio_list_items`, `studio_list_schedule` and `studio_read_seo_catalog_audit`.
 
+## Calendars
+
+```toml
+[[calendars]]
+id = "work"      # also the name of the link: secrets/calendar-work.url
+name = "Work"
+remind = 15      # optional: minutes before each event (default 10, 0 = never)
+```
+
+With the command, which asks for the link: `panel calendar Work`. **The link never goes in this file**: whoever has it can read the whole calendar. See [Connections](connections.md#calendars).
+
+The order in the file decides how each calendar is drawn: filled, outlined, hatched. The same event on two calendars shows up once, with both names. Cancelled events and those you declined are left out.
+
 ## Code
 
 Nothing to configure. It uses the `gh` login and reads only the repositories of **organizations**; personal ones are left out on purpose. To change that, see `REPOS` in `collector/github.py`.

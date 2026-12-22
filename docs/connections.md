@@ -19,6 +19,22 @@ The dashboard does not renew logins itself. When the access of an extra account 
 
 The key has the same power as the user who created it. The dashboard only reads.
 
+## Calendars
+
+Any calendar that offers an iCalendar link (`.ics`). The dashboard reads it every 5 minutes and never writes to it.
+
+1. Get the link:
+   - **Google Calendar:** Settings, pick the calendar, **Secret address in iCal format**;
+   - **Outlook and Microsoft 365:** Settings, Calendar, Shared calendars, **Publish a calendar**, with all details, and copy the **ICS** link;
+   - **iCloud:** share the calendar as public and copy the link.
+2. Run `panel calendar Work` and paste it. Run it again with the same name to replace the link.
+
+The link works like a password: anyone who has it can read the calendar. It is stored in `secrets/` and never appears on the page or in the log. If it leaks, reset it in Google or publish again in Outlook.
+
+Services take a while to update these links, so a new event may not show up right away.
+
+**Reminders.** The **Remind me** button on the calendar turns on browser notifications, one device at a time. They arrive while the dashboard is open in some tab, even in the background. It needs `https://` (the tailnet address) or `127.0.0.1`.
+
 ## Google: Search Console and Analytics
 
 One service account covers both.

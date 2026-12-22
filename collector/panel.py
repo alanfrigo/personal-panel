@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agenda  # noqa: E402
 import agents  # noqa: E402
 import i18n  # noqa: E402
 import github  # noqa: E402
@@ -30,7 +31,7 @@ PORT = int(os.environ.get("PANEL_PORT", 8091))
 
 # ── rendered pages ──────────────────────────────────────────────
 rendered = {}  # page -> (fingerprint, HTML)
-VOLATILE = re.compile(r'(<time data-t="\d+">)[^<]*|data-s="[^"]*"|--x:[\d.]+|<b>\d\d:\d\d</b></div></div><div class="axis"|(data-v="\w+">)[^<]*|(data-rt="[^"]+">)\d+|(data-rtm="[^"]+"[^>]*>)(?:<i [^>]*></i>)*')
+VOLATILE = re.compile(r'(<time data-(?:t="\d+"|in="\d+" data-out="\d+")>)[^<]*|data-s="[^"]*"|--x:[\d.]+|<b>\d\d:\d\d</b></div></div><div class="axis"|(data-v="\w+">)[^<]*|(data-rt="[^"]+">)\d+|(data-rtm="[^"]+"[^>]*>)(?:<i [^>]*></i>)*')
 FAILED = f'<div class="screen" data-h="failed"><header class="hero"><div class="speech"><h1>{T("This page failed")}</h1><p>{T("See why with: {}", "journalctl --user -u personal-panel -n 50")}</p></div></header></div>'
 
 
@@ -60,6 +61,11 @@ def build():
             entries += [[re.sub(r"\s+", " ", text(t)), name, f"/{name}#{i}", label] for i, t in re.findall(r'<template id="([^"]+)"[^>]*><header><h2>(.*?)</h2>', h) + re.findall(r'<section class="b [^"]*" id="([^"]+)"><header><h2>(.*?)</h2>', h)]
         if name == "seo":
             entries += [[f"{s['name']}: {t}", "seo", f"/seo?site={s['id']}&part={k}", "SEO"] for s in seo.sites() for k, t in pages.seo_parts.get(s["id"], [])]
+    first = {}
+    for ev in pages.calendar_events()[1]:  # of a series, only the next one
+        if ev["e"] > time.time():
+            first.setdefault((ev["title"], ev["series"] or ev["s"]), ev)
+    entries += [[f"{pages.event_title(ev)}, {n.when(ev['s'])}", "calendar", f"/today#event-{ev['id']}", T("Calendar")] for ev in first.values()]
     n.write_json(n.PUBLIC / "search.json", entries)
 
 
@@ -71,7 +77,7 @@ def pulse():
     infra.collect_machine()
     m = infra.machine
     n.write_json(n.PUBLIC / "live.json", {
-        "t": int(time.time()), "h": {k: v[0] for k, v in rendered.items()}, "rt": {k: {"n": v["n"], "min": v["min"]} for k, v in seo.live.items()},
+        "t": int(time.time()), "h": {k: v[0] for k, v in rendered.items()}, "rt": {k: {"n": v["n"], "min": v["min"]} for k, v in seo.live.items()}, "ev": agenda.reminders(),
         "m": {"cpu": round(m["cpu"] or 0, 1), "ram": round(m["ram"], 1), "rx": round(m["rx"]), "tx": round(m["tx"]), "per_core": [round(x) for x in m["per_core"]]}})
 
 
@@ -95,7 +101,7 @@ class Web(BaseHTTPRequestHandler):
 def serve():
     n.STATE.mkdir(parents=True, exist_ok=True)
     n.PUBLIC.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for m in (ai, infra, agents, github, seo):
+    for m in (ai, infra, agents, github, seo, agenda):
         m.load()
     infra.collect_machine()
     try:
@@ -105,7 +111,7 @@ def serve():
     build()
     for f, s in ((ai.collect_accounts, 180), (ai.collect_usage, 30), (ai.collect_router, 30), (agents.collect_live, 10), (agents.collect_bots, 30), (agents.collect_versions, 6 * 3600),
                  (infra.collect_sites, 60), (infra.collect_domains, 6 * 3600), (infra.collect_servers, 60), (infra.collect_network, 60), (infra.collect_processes, 30), (infra.collect_system, 600),
-                 (github.collect, 300), (seo.collect, 60), (seo.collect_live, 60)):
+                 (github.collect, 300), (agenda.collect, 300), (seo.collect, 60), (seo.collect_live, 60)):
         n.repeat(f, s)
     n.repeat(pulse, 5)
     ThreadingHTTPServer(("127.0.0.1", PORT), Web).serve_forever()
@@ -119,6 +125,7 @@ HELP = T("""panel: manages the dashboard
   panel dokploy <id> <url> [name]                  adds a Dokploy server and asks for its key
   panel key <id>                                   saves or replaces a Dokploy key
   panel seo <domain> [name]                        tracks one more site on the SEO page
+  panel calendar <name>                            adds a calendar by its .ics link, or replaces the link
   panel connect google <key.json>                  Search Console + Analytics (service account)
   panel connect raptive                            Raptive Creator API
   panel connect mcp <id>                           the site's own MCP, to see scheduled posts
@@ -208,6 +215,22 @@ def connect(a):
     restart()
 
 
+def add_calendar(name):
+    """Checks the link before saving it. The link is a key: hidden while typing, kept in secrets/, never in the configuration."""
+    ident = slug(name)
+    print(T("Google: Settings, the calendar, \"Secret address in iCal format\". Outlook: Settings, Calendar, Shared calendars, Publish, ICS link."))
+    url = getpass.getpass(T("Paste the link (hidden while typing): ")).strip()
+    try:
+        q = len(agenda.expand(agenda.fetch(url), *agenda.window()))
+    except (ValueError, RuntimeError) as e:
+        sys.exit(T("It did not work, nothing was saved: {}", i18n.L(str(e))))
+    store_secret(f"calendar-{ident}.url", agenda.address(url))
+    if ident not in [c["id"] for c in agenda.configured()]:
+        append_config(f"[[calendars]]\nid = {json.dumps(ident)}\nname = {json.dumps(name, ensure_ascii=False)}\n")
+    restart()
+    print(T("Calendar {} connected: {} from last week to the next four months.", name, n.plural(q, T("event"), T("events"))))
+
+
 def ask_key(ident):
     d = next((x for x in n.config().get("dokploy", []) if x["id"] == ident), None) or sys.exit(T("There is no Dokploy with id {}.", ident))
     print(T("In Dokploy ({}): Settings > Profile > API/CLI Keys > Generate.", d['url']))
@@ -255,6 +278,8 @@ def doctor():
     else:
         op(False, T("Google (Search Console and Analytics)"), "panel connect google <key.json>")
     op(n.secret("raptive.key"), "Raptive", "panel connect raptive")
+    for c in agenda.configured():
+        op(n.secret(f"calendar-{c['id']}.url"), T("Calendar {}", c.get("name") or c["id"]), f"panel calendar {c['id']}")
     for d in n.config().get("dokploy", []):
         op(n.secret(f"{d['id']}.key"), f"Dokploy {d.get('name') or d['id']}", f"panel key {d['id']}")
     for x in n.config().get("seo", []):
@@ -304,6 +329,8 @@ def main(a):
         d = seo.domain(a[1])
         append_config(f"[[seo]]\nid = {json.dumps(slug(d.split('.')[0]))}\nname = {json.dumps(' '.join(a[2:]) or d, ensure_ascii=False)}\ndomain = {json.dumps(d)}\n")
         return print(T("{} added to the SEO page.", d))
+    if len(a) >= 2 and a[0] == "calendar":
+        return add_calendar(" ".join(a[1:]))
     if a == ["edit"]:
         return subprocess.run([os.environ.get("EDITOR", "nano"), str(n.TOML)]).returncode
     if a == ["restart"]:

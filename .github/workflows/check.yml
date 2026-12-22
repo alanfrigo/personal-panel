@@ -12,4 +12,4 @@ jobs:
       - name: Shell
         run: for f in install.sh scripts/*.sh; do bash -n "$f"; done; shellcheck -S warning install.sh scripts/*.sh
       - name: JavaScript
-        run: node --check web/panel.js
+        run: node --check web/panel.js && node --check web/sw.js

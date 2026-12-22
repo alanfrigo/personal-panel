@@ -7,7 +7,7 @@ from html import escape
 import core as n
 from i18n import T
 
-COLORS = {"today": "today", "ai": "ai", "agents": "agents", "infra": "infra", "code": "code", "seo": "seo"}
+COLORS = {"today": "today", "ai": "ai", "agents": "agents", "infra": "infra", "code": "code", "seo": "seo", "calendar": "calendar"}
 
 ICONS = {
     "external": '<path d="M5 11 11 5M6 5h5v5"/>', "ir": '<path d="M3 8h10M9 4l4 4-4 4"/>', "ok": '<circle cx="8" cy="8" r="6.2"/><path d="m5.4 8.2 1.8 1.8 3.4-3.8"/>',
@@ -41,7 +41,7 @@ def external(url, text, cls=""):
     if len(end) > 22:  # a long word must be able to break
         start, end = str(text), ""
     end = f'<span class="nowrap">{e(end)}{ic("external")}</span>'  # the arrow never sits alone on a line
-    return f'<a class="external {cls}" href="{e(u)}" target="_blank" time_ago="noreferrer">{e(start)}{" " if start and len(end) else ""}{end}</a>'
+    return f'<a class="external {cls}" href="{e(u)}" target="_blank" rel="noreferrer">{e(start)}{" " if start and len(end) else ""}{end}</a>'
 
 
 def sheet(ident, text, cls=""):
@@ -124,6 +124,13 @@ def empty(t):
 def time_ago(t):
     """Relative time: the browser keeps it current."""
     return f'<time data-t="{int(t)}">{n.ago(t)}</time>' if t else ""
+
+
+def countdown(s, e):
+    """Time left to something, then until when it runs: the browser keeps it current."""
+    now = time.time()
+    t = T("in {}", n.duration(s - now + 59)) if now < s else T("now, until {}", clock(e)) if now < e else T("ended")
+    return f'<time data-in="{int(s)}" data-out="{int(e)}">{t}</time>'
 
 
 def day_label(t):

@@ -7,6 +7,7 @@ import time
 import urllib.parse
 from datetime import date, datetime, timedelta
 
+import agenda
 import agents as ag
 import github as gh
 import ai
@@ -14,7 +15,7 @@ import infra
 import core as n
 from i18n import L, T
 import seo
-from ui import (bars, block, delta, iso_day, e, badge, strip, sheet, external, chart, clock, ic, legend, meter, sheet_template, choices, time_ago, table, empty, day_label)
+from ui import (bars, block, delta, iso_day, e, badge, strip, sheet, external, chart, clock, ic, legend, meter, sheet_template, choices, time_ago, countdown, table, empty, day_label)
 
 TOOLS = {"OMP": "var(--s1)", "Claude Code": "var(--s2)", "Codex": "var(--s3)", "Hermes": "var(--s4)"}  # color follows the tool, always
 WEEKDAYS = [T("Monday#2"), T("Tuesday#2"), T("Wednesday#2"), T("Thursday#2"), T("Friday#2"), T("Saturday#2"), T("Sunday#2")]
@@ -97,6 +98,13 @@ def pending():
     """Everything that needs an action from you: g 0 = urgent, 1 = attention."""
     P, now = [], time.time()
     add = lambda g, a, t, h, detail="": P.append({"g": g, "a": a, "t": t, "h": h, "detail": detail})
+    for ev in agenda.merged:
+        early = agenda.remind(ev)
+        if early and not ev["free"] and -300 < ev["s"] - now <= max(early, 15) * 60:
+            add(0, "calendar", T("{} starts at {}", event_title(ev), clock(ev["s"])) if ev["s"] > now else T("{} started at {}", event_title(ev), clock(ev["s"])), f"#event-{ev['id']}", event_where(ev))
+    for c in agenda.calendars.values():
+        if c["error"] and (c["error"] == "the link no longer works" or now - (c["ok"] or 0) > 3600):
+            add(1, "calendar", T("Calendar {}: {}", c["name"], L(c["error"])), "#calendar", T("Last reading {}. The dashboard retries on its own", n.ago(c["ok"])) if c["ok"] else T("The dashboard retries on its own"))
     for k, c in ai.accounts.items():
         h = f"/ai#{anchor(k)}"
         if c["error"]:
@@ -232,6 +240,16 @@ def ribbon():
     z = n.midnight()
     now, x = time.time(), lambda t: f"{day_label(t):.3f}%"
     strips = []
+    if agenda.configured():
+        m, ends = "", [0, 0]
+        for ev in agenda.on(date.today()):
+            if ev["day"]:
+                continue
+            a, b = max(ev["s"], z), min(ev["e"], z + 86400)
+            row = 0 if a >= ends[0] or a < ends[1] else 1  # events at the same time take the second row
+            ends[row] = max(ends[row], b)
+            m += f'<i class="pill ev k{agenda.order(ev) % 3} r{row}" style="left:{x(a)};width:max(9px,{(b - a) / 864:.3f}%)" data-d="{clock(ev["s"])}, {e(event_title(ev))}{chr(10)}{e(event_where(ev))}"></i>'
+        strips.append(("calendar", T("Calendar"), m))
     # AI: tokens every 15 min, renewals and projected end
     b0 = int(z // 900)
     tot = [sum(u.get(b0 + i, (0, 0))[1] for u in ai.usage.values()) for i in range(96)]
@@ -292,6 +310,112 @@ def ribbon():
             f'<div class="axis"><div>{axis}</div></div><p class="key-row"><span><i class="dot"></i>{T("happened")}</span><span><i class="ring"></i>{T("planned#2")}</span><span><i class="pill"></i>deploy</span><span><i class="square"></i>{T("backup")}</span><span><i class="bar"></i>{T("volume per 15 min")}</span></p></section>')
 
 
+# ── calendar ────────────────────────────────────────────────────
+def event_title(ev):
+    return ev["title"] or T("Untitled")
+
+
+def event_where(ev):
+    """'Work, Teams' or 'Personal, Main Street'"""
+    return ", ".join(filter(None, [" + ".join(agenda.names(ev)), ev["service"] or ev["place"].split("\n")[0]]))
+
+
+def long_day(d):
+    q = (d - date.today()).days
+    t = T("{0}, {2} {1}", WEEKDAYS[d.weekday()], d.day, MONTHS[d.month - 1])
+    return {0: T("Today"), 1: T("Tomorrow")}.get(q, t)
+
+
+def join(ev, cls=""):
+    return f'<a class="join {cls}" href="{e(ev["link"])}" target="_blank" rel="noreferrer">{T("Join")}{ic("external")}</a>' if ev["link"] else ""
+
+
+def event_row(ev, day):
+    now, a = time.time(), datetime.fromtimestamp(ev["s"])
+    if ev["day"]:
+        at = T("all day")
+    elif a.date() < day:
+        at = T("until {}", clock(ev["e"])) if iso_day(ev["e"]) == day.isoformat() else T("all day")
+    else:
+        at = f"{clock(ev['s'])}<small>{n.duration(ev['e'] - ev['s'])}</small>" if ev["e"] > ev["s"] else clock(ev["s"])
+    other = agenda.clash(ev) if ev["e"] > now else None
+    live = not ev["day"] and ev["s"] <= now < ev["e"]
+    return (f'<li class="k{agenda.order(ev) % 3}{" past" if ev["e"] <= now else " live" if live else ""}"><div class="at">{at}</div><i></i><div><p>{sheet("event-" + ev["id"], event_title(ev))}</p><small>{e(event_where(ev))}</small>'
+            + (f'<small class="clash">{ic("warn")} {T("Same time as {}", e(event_title(other)))}</small>' if other else "") + "</div>"
+            + (join(ev) if ev["link"] and not ev["day"] and day == date.today() and ev["e"] > now else "") + "</li>")
+
+
+def event_sheet(ev):
+    a, b = datetime.fromtimestamp(ev["s"]), datetime.fromtimestamp(ev["e"])
+    if ev["day"]:
+        last = (b - timedelta(hours=12)).date()
+        span = long_day(a.date()) if last <= a.date() else T("{} to {}", long_day(a.date()), long_day(last))
+        length = T("all day")
+    else:
+        span = f"{long_day(a.date())}, {a:%H:%M}" + ("" if b == a else T(" to {}", f"{b:%H:%M}" if b.date() == a.date() else n.when(ev["e"])))
+        length = n.duration(ev["e"] - ev["s"]) if b > a else ""
+    other = agenda.clash(ev)
+    dl = [(T("When"), e(span)), (T("Duration"), length), (T("Calendar"), e(" + ".join(agenda.names(ev)))), (T("Place"), e(ev["place"]).replace("\n", "<br>")), (T("Online"), external(ev["link"], ev["service"]) if ev["link"] else ""), (T("Organized by"), e(ev["by"])),
+          (T("Guests"), n.thousands(ev["guests"]) if ev["guests"] > 1 else ""), (T("Your answer"), T("not confirmed yet") if ev["unsure"] else ""), (T("Repeats"), T("yes") if ev["series"] else ""), (T("Same time as"), sheet("event-" + other["id"], event_title(other)) if other else "")]
+    about = "".join(f"<p>{e(x)}</p>" for x in ev["about"].split("\n") if x.strip())
+    return sheet_template("event-" + ev["id"], event_title(ev), countdown(ev["s"], ev["e"]) if not ev["day"] and abs(ev["s"] - time.time()) < 86400 else e(span),
+                          f'{join(ev, "big")}<dl>{"".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in dl if v)}</dl>' + (f'<h3>{T("Description")}</h3><div class="about">{about}</div>' if about else ""), "calendar")
+
+
+def calendar_events():
+    """Events with a sheet of their own: the five weeks on screen and the next ones after them."""
+    a = date.today() - timedelta((date.today().weekday() + 1) % 7)
+    lim, since = datetime.combine(a + timedelta(35), datetime.min.time()).timestamp(), datetime.combine(a, datetime.min.time()).timestamp()
+    seen = [x for x in agenda.merged if x["e"] > since or x["s"] >= since]
+    return a, [x for x in seen if x["s"] < lim] + [x for x in seen if x["s"] >= lim][:10]
+
+
+def calendar_tile():
+    today_, now = date.today(), time.time()
+    a, evs = calendar_events()
+    timed = [x for x in evs if not x["day"] and x["e"] > now]
+    going, soon = next((x for x in timed if x["s"] <= now), None), next((x for x in timed if x["s"] > now), None)
+    x = soon if soon and (not going or soon["s"] - now < 900) else going
+    if x:
+        d = datetime.fromtimestamp(x["s"])
+        near = d.date() <= today_
+        label = countdown(x["s"], x["e"]) if near else f"{long_day(d.date())}"
+        lead = (f'<div class="giant"><b>{d:%H:%M}</b><span>{label}</span></div><p class="what">{sheet("event-" + x["id"], event_title(x))}</p><p class="line">{e(event_where(x))}</p>' + (join(x, "big") if near else ""))
+    elif agenda.unread():
+        lead = f'<div class="giant"><b>?</b><span>{T("not read yet: {}", e(", ".join(agenda.unread())))}</span></div>'
+    else:
+        lead = f'<div class="giant"><b>{T("Free#2")}</b><span>{T("nothing scheduled ahead")}</span></div>'
+    # five weeks, starting with this one
+    cells, panels = "", ""
+    for i in range(35):
+        d = a + timedelta(i)
+        xs = agenda.on(d)
+        chips = "".join(f'<span class="k{agenda.order(v) % 3}{" whole" if v["day"] else ""}">{"" if v["day"] or iso_day(v["s"]) != d.isoformat() else f"<time>{clock(v["s"])}</time> "}{e(event_title(v))}</span>' for v in xs[:3])
+        more = f'<small>+{len(xs) - 3}</small>' if len(xs) > 3 else ""
+        tip = "\n".join([long_day(d), *(f"{T('all day') if v['day'] else clock(v['s'])} {event_title(v)}" for v in xs[:8])])
+        name = f"{d.day} <em>{MONTHS[d.month - 1][:3].lower() if n.LANG != 'en' else MONTHS[d.month - 1][:3]}</em>" if not i or d.day == 1 else d.day
+        cls = " ".join(filter(None, ["now" if d == today_ else "gone" if d < today_ else "", "odd" if d.month != today_.month else ""]))
+        cells += (f'<button type="button" data-v="{d.isoformat()}" class="{cls}" data-d="{e(tip)}" aria-label="{e(long_day(d))}, {n.plural(len(xs), T("event"), T("events")) if xs else T("free")}"><b>{name}</b>{chips}{more}</button>')
+        if d == today_:  # today also shows what comes next
+            groups = [(d, xs)]
+            ahead = [v for v in evs if v["s"] >= datetime.combine(d + timedelta(1), datetime.min.time()).timestamp()][:7]
+            for v in ahead:
+                k = datetime.fromtimestamp(v["s"]).date()
+                if groups[-1][0] != k:
+                    groups.append((k, []))
+                groups[-1][1].append(v)
+        else:
+            groups = [(d, xs)]
+        body = "".join(f'<h3>{long_day(k)}</h3>' + (f'<ol>{"".join(event_row(v, k) for v in vs)}</ol>' if vs else empty(T("not read yet: {}", e(", ".join(agenda.unread()))) if agenda.unread() else T("Nothing scheduled."))) for k, vs in groups)
+        panels += f'<div data-se="day={d.isoformat()}"{"" if d == today_ else " hidden"}>{body}</div>'
+    names = "".join(f"<span>{n.DOW[(i + 6) % 7]}</span>" for i in range(7))
+    cs = agenda.configured()
+    key = '<p class="cal-key">' + "".join(f'<span><i class="k{i % 3}"></i>{e(c.get("name") or c["id"])}</span>' for i, c in enumerate(cs)) + "</p>" if len(cs) > 1 else ""
+    return (f'<section class="p p-cal" data-area="calendar" id="calendar"><h2><span>{T("Calendar")}</span>{key}<button type="button" class="bell" data-bell hidden></button></h2>'
+            f'<div class="next">{lead}</div><div class="weeks"><div class="week-names" aria-hidden="true">{names}</div><div class="days" role="group" aria-label="{T("Pick a day")}" data-op="day" data-p="{today_.isoformat()}">{cells}</div></div>'
+            f'<div class="agenda">{panels}</div>{"".join(event_sheet(v) for v in evs)}</section>')
+
+
 # ── Today ───────────────────────────────────────────────────────
 def tank(k, c):
     j = tightest(c)
@@ -340,9 +464,9 @@ def today():
     hj = datetime.now()
     data = T("{0}, {2} {1}", WEEKDAYS[hj.weekday()], hj.day, MONTHS[hj.month - 1])
     headline = T("All clear") if not k else f"<b>{NUMBERS.get(k, k)}</b> {T("{} you", T('thing needs') if k == 1 else T('things need'))}"
-    li = "".join(f'<li data-area="{p["a"]}" class="g{p["g"]}"><a href="{p["h"]}"><span class="sel">{ic("crit" if not p["g"] else "warn")}</span><span><strong>{e(p["t"])}</strong>{f"<small>{e(p["detail"])}</small>" if p["detail"] else ""}</span>{ic("ir")}</a></li>' for p in ps)
+    li = "".join(f'<li data-area="{p["a"]}" class="g{p["g"]}"><a href="{p["h"]}"><span class="sel">{ic("warn" if p["g"] else "clock" if p["a"] == "calendar" else "crit")}</span><span><strong>{e(p["t"])}</strong>{f"<small>{e(p["detail"])}</small>" if p["detail"] else ""}</span>{ic("ir")}</a></li>' for p in ps)
     todo = f'<ul class="tasks">{li}</ul>' if li else ""
-    pcs = []
+    pcs = [calendar_tile()] if agenda.configured() else []
     # plans
     cs = sorted(ai.accounts.items(), key=lambda kc: -(tightest(kc[1]) or {"p": -1})["p"])
     pcs.append(tile("ai", T("What is left in your plans"), "/ai", f'<ul class="tanks">{"".join(tank(k, c) for k, c in cs)}</ul>' if cs else empty(T("No account connected.")), "p-ai"))

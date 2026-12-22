@@ -10,12 +10,13 @@ import socket
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 from pathlib import Path
 
 H, R = Path.home(), Path(__file__).resolve().parent.parent
 CONF, STATE = H / ".config/personal-panel", H / ".local/state/personal-panel"
 GENERIC = set("""panel personal-panel name names sites accounts domain server servers main personal work company production staging principal
-    agents code infra today session sessions account site bot bots project claude codex antigravity gemini hermes orca omp 9router glance dokploy raptive google
+    agents code infra today session sessions account site bot bots project claude codex antigravity gemini hermes orca omp 9router glance dokploy raptive google calendar trabalho pessoal
     github tailscale linux ubuntu windows android iphone macos localhost page postgres postgresql mysql redis nginx .hermes home""".split())
 for p in (R / "locales").glob("*.json"):  # the dashboard's own titles
     GENERIC |= {t.lower() for kv in json.loads(p.read_text()).items() for t in kv}
@@ -61,6 +62,17 @@ for x in read(H / ".local/share/personal-panel/web/data/search.json") or []:
         add(x[0])
 for x in (read(STATE / "code.json") or {}).get("repos", []):
     personal.update((x["name"], x["org"]))
+for c in (read(STATE / "agenda.json") or {}).values():  # titles, places and people of the calendars
+    for ev in c.get("events", []):
+        personal.update(t for t in (ev["title"].strip(), *ev["place"].split("\n"), ev["by"]) if len(t) > 7)
+        keys.update(re.findall(r"[\w-]{10,}", ev["link"].partition("//")[2].partition("/")[2]))
+for p in (CONF / "secrets").glob("calendar-*.url"):  # each stretch of the link gives it away, as do the addresses in it
+    u = urllib.parse.unquote(p.read_text().strip())
+    keys.update(x for x in u.split("/")[3:] if len(x) >= 16)
+    for m in re.findall(r"[\w.+-]+@[\w.-]+", u):
+        personal.add(m)
+        if not re.search(r"@(gmail|outlook|hotmail|icloud|yahoo)\.", m):
+            personal.add(m.split("@")[1])
 personal.add(socket.gethostname())
 try:
     ts = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, timeout=10).stdout)

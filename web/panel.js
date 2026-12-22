@@ -39,6 +39,15 @@
     "Nothing by that name.": "Nada com esse nome.",
     "Search": "Buscar",
     "not updating": "sem atualizar",
+    "in {}": "em {}",
+    "now, until {}": "agora, até {}",
+    "ended": "terminou",
+    "Remind me": "Me avise",
+    "Reminders on": "Avisos ligados",
+    "Reminders blocked in the browser": "Avisos bloqueados no navegador",
+    "You will be told before each event, while the dashboard is open in a tab.": "Você será avisado antes de cada evento, enquanto o painel estiver aberto em uma aba.",
+    "Starts at {}, {}": "Começa às {}, {}",
+    "Join": "Entrar",
   };
   const T = (s, ...a) => { let i = 0; return ((lang !== 'en' && PT[s]) || s).replace(/\{\}/g, () => a[i++]); };
 
@@ -214,7 +223,46 @@
       const t = s < 60 ? T('now') : T('{} ago', m < 60 ? `${m} min` : h < 24 ? `${h}h` : d < 10 && h % 24 ? `${d}d ${h % 24}h` : d < 60 ? `${d}d` : T('{} months', Math.floor(d / 30)));
       if (e.textContent !== t) e.textContent = t;
     });
+    $$('time[data-in]').forEach((e) => { const t = countdown(+e.dataset.in, +e.dataset.out); if (e.textContent !== t) e.textContent = t; });
   }
+  const hhmm = (t) => new Date(t * 1000).toTimeString().slice(0, 5);
+  function countdown(s, end) {
+    const now = Date.now() / 1000;
+    if (now >= s) return now < end ? T('now, until {}', hhmm(end)) : T('ended');
+    const m = Math.max(1, Math.ceil((s - now) / 60)), h = Math.floor(m / 60);
+    return T('in {}', h ? (m % 60 ? `${h}h ${String(m % 60).padStart(2, '0')}min` : `${h}h`) : `${m} min`);
+  }
+
+  // ── reminders: a system notification before each event, while the dashboard is open in some tab ──
+  const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* goes on without saving */ } } };
+  const canRemind = 'Notification' in window && 'serviceWorker' in navigator && isSecureContext;
+  const reminding = () => canRemind && Notification.permission === 'granted' && store.get('panel-reminders') === true;
+  let upcoming = [], heard = 0; // events from live.json and when it was last read
+  const worker = async () => { await navigator.serviceWorker.register(`${base}/assets/sw.js`); const r = await navigator.serviceWorker.getRegistration(`${base}/assets/`); if (!r.active) await new Promise((ok) => { const w = r.installing || r.waiting; w.addEventListener('statechange', () => w.state === 'activated' && ok()); }); return r; };
+  const notify = async (title, body, tag, data, actions = []) => (await worker()).showNotification(title, { body, tag, data, actions, icon: `${base}/assets/icon.png`, lang });
+  function paintBell() {
+    $$('[data-bell]').forEach((b) => {
+      const on = reminding(), blocked = canRemind && Notification.permission === 'denied', t = blocked ? T('Reminders blocked in the browser') : on ? T('Reminders on') : T('Remind me');
+      b.hidden = !canRemind; b.disabled = blocked; b.setAttribute('aria-pressed', on); if (b.textContent !== t) b.textContent = t;
+    });
+  }
+  async function toggleReminders() {
+    const on = !reminding();
+    if (on && Notification.permission !== 'granted') await Notification.requestPermission();
+    store.set('panel-reminders', on && Notification.permission === 'granted'); paintBell();
+    if (reminding()) notify(T('Reminders on'), T('You will be told before each event, while the dashboard is open in a tab.'), 'panel-on', { url: `${base}/today` });
+  }
+  async function remind() {
+    if (!reminding()) return;
+    if (Date.now() - heard > 240000) try { upcoming = (await get('/assets/data/live.json', 'json')).ev || []; heard = Date.now(); } catch { /* tries again on the next turn */ } // a hidden tab does not pulse
+    const now = Date.now() / 1000, told = Object.fromEntries(Object.entries(store.get('panel-reminded') || {}).filter(([, t]) => t > now - 86400));
+    for (const [id, title, s, , before, where, link] of upcoming) {
+      if (told[id + s] || now < s - before * 60 || now > s + 60) continue;
+      told[id + s] = now; store.set('panel-reminded', told);
+      notify(title || T('now'), `${now < s ? T('Starts at {}, {}', hhmm(s), countdown(s, s)) : T('now')}${where ? `\n${where}` : ''}`, `event-${id}`, { url: `${base}/today#event-${id}`, link }, link ? [{ action: 'join', title: T('Join') }] : []);
+    }
+  }
+  if (canRemind) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) location.href = e.data.go; });
 
   // ── updates: the page is fetched only when its content changed, and only what differs is swapped ──
   function morph(a, b) {
@@ -253,8 +301,9 @@
       if (Date.now() / 1000 - v.t > 90) throw new Error('collector stopped');
       if (v.h[page] && v.h[page] !== screen.dataset.h) {
         const fresh = new DOMParser().parseFromString(await fetchPage(), 'text/html').querySelector('.screen');
-        if (fresh) { morph(screen, fresh); applyChoices(); observe(); refreshSheet(); }
+        if (fresh) { morph(screen, fresh); applyChoices(); observe(); refreshSheet(); paintBell(); }
       }
+      upcoming = v.ev || []; heard = Date.now();
       const m = v.m;
       if (m) {
         setText('[data-v="cpu"]', n0.format(m.cpu)); setText('[data-v="ram"]', n0.format(m.ram)); setText('[data-v="rx"]', rate(m.rx)); setText('[data-v="tx"]', rate(m.tx));
@@ -303,7 +352,9 @@
   addEventListener('hashchange', goToHash);
   document.addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-op] > button');
-    if (b) { chosen[b.parentElement.dataset.op] = b.dataset.v; try { localStorage.setItem('panel-choices', JSON.stringify(chosen)); } catch { /* goes on without saving */ } applyChoices(); $$('figure.g').forEach((f) => data(f).g.days && draw(f)); return; }
+    if (e.target.closest?.('[data-bell]')) return void toggleReminders();
+    if (b) { chosen[b.parentElement.dataset.op] = b.dataset.v; store.set('panel-choices', { ...chosen, day: undefined }); applyChoices(); // the calendar always opens on today
+      $$('figure.g').forEach((f) => data(f).g.days && draw(f)); return; }
     const a = e.target.closest?.('a[href*="#"]');
     if (a && a.pathname === location.pathname && a.hash === location.hash && a.hash) { e.preventDefault(); goToHash(); }
   });
@@ -355,7 +406,7 @@
   const whenVisible = () => { // Glance builds the page hidden: animation and scrolling only count once it shows
     if (!$('.screen').offsetHeight) return void requestAnimationFrame(whenVisible);
     if (!calm) { $$('.hero h1').forEach((h) => h.closest('[hidden]') || headline(h)); $$('.tasks li, .p, .b, .lane').forEach((e, i) => e.style.setProperty('--i', Math.min(i, 14))); root.classList.add('entering'); setTimeout(() => root.classList.remove('entering'), 2300); }
-    observe(); tick(); goToHash(); pulse(); setInterval(pulse, 5000);
+    observe(); tick(); paintBell(); goToHash(); pulse(); setInterval(pulse, 5000); setInterval(remind, 15000);
   };
   begin();
   if (!ready) { const o = new MutationObserver(() => { begin(); if (ready) o.disconnect(); }); o.observe($('#page-content') || document.body, { childList: true, subtree: true }); }

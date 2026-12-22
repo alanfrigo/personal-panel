@@ -23,7 +23,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/alanfrigo/personal-panel/mai
 
 <img src="docs/images/today.png" alt="Today page: what needs attention as colored cards, and a timeline of the day with AI, agents, code, infra and site lanes">
 
-Personal Panel opens with what needs you: the plan about to run out, the agent waiting for an answer, the build that broke, the certificate about to expire. When nothing does, it says so.
+Personal Panel opens with what needs you: the meeting about to start, the plan about to run out, the agent waiting for an answer, the build that broke, the certificate about to expire. When nothing does, it says so.
 
 - **Answers first.** Every page starts with a sentence, not a wall of charts. Click any name for the full story.
 - **Private.** It listens on `127.0.0.1` only and, if you want, on your [Tailscale](https://tailscale.com) network. No account, no telemetry, no cloud.
@@ -73,6 +73,12 @@ Sites, servers, repositories and sessions open a side sheet with everything know
 </td>
 </tr>
 </table>
+
+### Your calendars, on the first page
+
+<img src="docs/images/calendar.png" alt="Calendar on the Today page: the next event in large type with a Join button, the agenda beside it and five weeks ahead">
+
+Google, Outlook, iCloud or any other calendar with an `.ics` link, all in one place. The next event comes first, with its meeting link, and events at the same time are pointed out. Turn on **Remind me** and the browser warns you ten minutes before.
 
 ### On your phone too
 
@@ -138,6 +144,7 @@ panel site https://example.com "My site"
 panel dokploy server-1 https://dokploy.example.com "Server 1"
 panel account claude Work
 panel seo example.com "My site"
+panel calendar Work
 panel connect google ~/Downloads/key.json
 ```
 
@@ -151,6 +158,7 @@ panel site <url> [name]                          tracks one more site
 panel dokploy <id> <url> [name]                  adds a Dokploy server and asks for the key
 panel key <id>                                   saves or replaces a Dokploy key
 panel seo <domain> [name]                        adds a site to the SEO page
+panel calendar <name>                            adds a calendar by its .ics link, or replaces the link
 panel connect google <key.json>                  Search Console and Analytics
 panel connect raptive                            Raptive
 panel connect mcp <id>                           the site's own MCP
@@ -166,8 +174,8 @@ Your data stays outside this repository, and updates never touch it:
 
 | Path | What is there |
 |---|---|
-| `~/.config/personal-panel/config.toml` | accounts, sites, servers, language |
-| `~/.config/personal-panel/secrets/` | keys and tokens, readable only by you |
+| `~/.config/personal-panel/config.toml` | accounts, sites, servers, calendars, language |
+| `~/.config/personal-panel/secrets/` | keys, tokens and calendar links, readable only by you |
 | `~/.config/personal-panel/accounts/` | logins of the extra AI accounts |
 | `~/.local/state/personal-panel/` | history and the last reading of each source |
 | `~/.local/share/personal-panel/` | this code, in use by the services; do not edit it here |
@@ -190,7 +198,7 @@ A small collector reads each source at its own pace and keeps the six pages read
 | | |
 |---|---|
 | [Configuration](docs/configuration.md) | every option in `config.toml` |
-| [Connections](docs/connections.md) | how to get and save each key: Dokploy, Google, Raptive, MCP, AI accounts, GitHub |
+| [Connections](docs/connections.md) | how to get and save each key: Dokploy, calendars, Google, Raptive, MCP, AI accounts, GitHub |
 | [Updates](docs/updates.md) | how automatic updates work, and how to pause them or go back |
 | [Architecture](docs/architecture.md) | where each number comes from, and how to change a page or add a language |
 
@@ -205,6 +213,7 @@ A small collector reads each source at its own pace and keeps the six pages read
 | The dashboard says it could not update | `panel update` shows why; see [Updates](docs/updates.md) |
 | A server has no key, or the key was rejected | `panel key <id>` |
 | An AI account asks for a new login | sign in again in `claude`, `codex` or `agy`; for an extra account, repeat `panel account …` |
+| No reminders from the calendar | keep the dashboard open in a tab and allow notifications for its address; it must be `https://` or `127.0.0.1` |
 | Certificate error on the tailnet | turn on HTTPS at https://login.tailscale.com/admin/dns |
 
 <details>
