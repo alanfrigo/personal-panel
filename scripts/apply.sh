@@ -13,6 +13,7 @@ glance() {  # installs the version pinned in config/glance.version, checking its
   # shellcheck source=/dev/null
   . "$APP/config/glance.version"
   if [ -x "$GLANCE" ] && [ "$("$GLANCE" --version 2>/dev/null)" = "$VERSION" ]; then return; fi
+  # shellcheck disable=SC2154  # both sums come from config/glance.version
   case $(uname -m) in x86_64) arch=amd64; sha=$SHA_amd64;; aarch64|arm64) arch=arm64; sha=$SHA_arm64;; *) echo "No Glance package for $(uname -m)."; return 1;; esac
   tmp=$(mktemp -d)
   curl -fsSL -o "$tmp/g.tgz" "https://github.com/glanceapp/glance/releases/download/$VERSION/glance-linux-$arch.tar.gz"
@@ -54,7 +55,7 @@ health() {
   done
 }
 
-mkdir -p "$CONF"; mkdir -p -m 700 "$CONF/secrets" "$CONF/accounts" "$STATE"; chmod 700 "$CONF" "$CONF/secrets" "$CONF/accounts" "$STATE"
+mkdir -p "$CONF/secrets" "$CONF/accounts" "$STATE"; chmod 700 "$CONF" "$CONF/secrets" "$CONF/accounts" "$STATE"
 if [ -e "$HOME/.local/bin/panel" ] && [ "$(readlink -f "$HOME/.local/bin/panel")" != "$(readlink -f "$APP/collector/panel.py")" ]; then
   echo "$HOME/.local/bin/panel already exists and is another program. Move it and run again."; exit 1
 fi
