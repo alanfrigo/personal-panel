@@ -1,0 +1,15 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Python, texts and translations
+        run: python3 -I scripts/check.py
+      - name: Shell
+        run: for f in install.sh scripts/*.sh; do bash -n "$f"; done; shellcheck -S warning install.sh scripts/*.sh
+      - name: JavaScript
+        run: node --check web/panel.js

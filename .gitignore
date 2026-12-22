@@ -1,0 +1,13 @@
+# generated at run time
+__pycache__/
+web/data/
+
+# never commit: personal configuration, keys, logins and state
+config/config.toml
+secrets/
+accounts/
+*.key
+*.pem
+.env*
+google*.json
+state/

@@ -1,0 +1,26 @@
+# Example configuration. The installer copies this file to ~/.config/personal-panel/config.toml,
+# which is the one in use and never leaves your machine. Do not put real data here.
+# Every option is explained in docs/configuration.md.
+
+language = "en"  # "en" or "pt-BR"; `panel language pt-BR` changes it
+
+[accounts]
+cli = true          # logins on this machine: claude, codex, agy
+nine_router = true  # accounts signed in to 9router, if you use it
+
+[accounts.names]
+# "email@example.com" = "Work"
+
+# [[sites]]
+# name = "My site"
+# url = "https://example.com"
+
+# [[dokploy]]
+# id = "server-1"
+# name = "Server 1"
+# url = "https://dokploy.example.com"
+
+# [[seo]]
+# id = "example"
+# name = "My site"
+# domain = "example.com"

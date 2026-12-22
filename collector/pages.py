@@ -1,0 +1,1096 @@
+"""The six pages of the dashboard. Only HTML is built here: the data comes ready from the collectors."""
+import collections
+import hashlib
+import re
+import socket
+import time
+import urllib.parse
+from datetime import date, datetime, timedelta
+
+import agents as ag
+import github as gh
+import ai
+import infra
+import core as n
+from i18n import L, T
+import seo
+from ui import (bars, block, delta, iso_day, e, badge, strip, sheet, external, chart, clock, ic, legend, meter, sheet_template, choices, time_ago, table, empty, day_label)
+
+TOOLS = {"OMP": "var(--s1)", "Claude Code": "var(--s2)", "Codex": "var(--s3)", "Hermes": "var(--s4)"}  # color follows the tool, always
+WEEKDAYS = [T("Monday#2"), T("Tuesday#2"), T("Wednesday#2"), T("Thursday#2"), T("Friday#2"), T("Saturday#2"), T("Sunday#2")]
+MONTHS = [T("January"), T("February"), T("March"), T("April"), T("May"), T("June"), T("July"), T("August"), T("September"), T("October"), T("November"), T("December")]
+NUMBERS = {1: T("One"), 2: T("Two"), 3: T("Three"), 4: T("Four"), 5: T("Five"), 6: T("Six"), 7: T("Seven"), 8: T("Eight"), 9: T("Nine"), 10: T("Ten")}
+COUNTRIES = {"usa": "United States", "gbr": "United Kingdom", "bra": "Brazil", "fra": "France", "deu": "Germany", "idn": "Indonesia", "ind": "India", "can": "Canada", "rus": "Russia",
+             "esp": "Spain", "ita": "Italy", "tur": "Türkiye", "ukr": "Ukraine", "mex": "Mexico", "phl": "Philippines", "pol": "Poland", "nld": "Netherlands", "aus": "Australia", "sgp":
+             "Singapore", "chn": "China", "jpn": "Japan", "kor": "South Korea", "vnm": "Vietnam", "tha": "Thailand", "mys": "Malaysia", "arg": "Argentina", "col": "Colombia", "chl":
+             "Chile", "per": "Peru", "prt": "Portugal", "swe": "Sweden", "nor": "Norway", "dnk": "Denmark", "fin": "Finland", "bel": "Belgium", "che": "Switzerland", "aut": "Austria",
+             "irl": "Ireland", "zaf": "South Africa", "egy": "Egypt", "sau": "Saudi Arabia", "are": "United Arab Emirates", "isr": "Israel", "pak": "Pakistan", "bgd": "Bangladesh",
+             "hkg": "Hong Kong", "twn": "Taiwan", "rou": "Romania", "hun": "Hungary", "cze": "Czechia", "grc": "Greece", "nzl": "New Zealand", "irq": "Iraq", "kaz": "Kazakhstan", "mar":
+             "Morocco", "dza": "Algeria", "nga": "Nigeria", "ken": "Kenya"}
+
+
+def country(x):
+    """Search Console sends ISO codes, Analytics sends names in English."""
+    return T("Unidentified") if x in ("(not set)", "zzz", "others") else T(COUNTRIES.get(x) or (x.upper() if len(x) == 3 else x))
+
+
+def url_path(u):
+    return urllib.parse.unquote(urllib.parse.urlparse(u).path).strip("/") or T("home page")
+
+
+def full_stop(t):
+    return e(t if t.endswith((".", "!", "?")) else t + ".")
+
+
+def pill(h):
+    """The title pill gets extra room below when its text has descenders."""
+    return re.sub(r"<b>([^<]*[gjpqyç,][^<]*)</b>", r'<b class="descends">\1</b>', h)
+
+
+def screen(area, body, headline, lead="", side=""):
+    headline = pill(headline)
+    return (f'<div class="screen" data-area="{area}"><header class="hero"><div class="speech"><h1>{headline}</h1>{f"<p>{lead}</p>" if lead else ""}</div>'
+            f'{f"<div class=side>{side}</div>" if side else ""}</header>{body}</div>')
+
+
+def skyline(vs, ds, label):
+    """Tall black bars standing on the first card of the page."""
+    tp = max(vs, default=0) or 1
+    bs = "".join(f'<i style="--v:{v / tp:.3f}" data-d="{e(d)}"></i>' for v, d in zip(vs, ds))
+    return f'<figure class="skyline"><figcaption>{label}</figcaption><div class="minutes" role="img" aria-label="{e(re.sub("<[^>]+>", "", label))}">{bs}</div></figure>'
+
+
+# ── what needs attention ────────────────────────────────────────
+def tightest(c):
+    """Tightest window of an account."""
+    js = ai.current_windows(c)
+    return max(js, key=lambda j: j["p"], default=None)
+
+
+def account_name(c):
+    return f"{ai.PROV[c['prov']]} {c['name']}" if "@" not in c["name"] else f"{ai.PROV[c['prov']]} {c['name'].split('@')[0]}"
+
+
+def anchor(k):
+    """Short anchor for an account: the real identifier never reaches the page."""
+    return "account-" + hashlib.blake2s(k.encode(), digest_size=4).hexdigest()
+
+
+def first_up(s):
+    """Capital first letter, the rest untouched (weekday names keep theirs)."""
+    return s[:1].upper() + s[1:]
+
+
+def outlook(j):
+    """'runs out today 14:46, renews Sat 17:00'"""
+    r, t = ai.pace(j), []
+    if j["p"] >= 99.5:
+        t.append(T("used up"))
+    elif r and r["runs_out"]:
+        t.append(T("runs out {}", n.when(time.time() + r['runs_out'])))
+    if j["z"]:
+        t.append(T("renews {}", n.when(j['z'])))
+    return ", ".join(t)
+
+
+def pending():
+    """Everything that needs an action from you: g 0 = urgent, 1 = attention."""
+    P, now = [], time.time()
+    add = lambda g, a, t, h, detail="": P.append({"g": g, "a": a, "t": t, "h": h, "detail": detail})
+    for k, c in ai.accounts.items():
+        h = f"/ai#{anchor(k)}"
+        if c["error"]:
+            add(1, "ai", f"{account_name(c)}: {L(c['error'])}", h, T("Sign in again so the quota can be read") if c["error"] in ("not signed in", "session expired") else T("Last reading {}. The dashboard retries on its own", n.ago(c['t'])) if c["t"] else T("The dashboard retries on its own"))
+            continue
+        j = tightest(c)
+        if not j:
+            continue
+        r = ai.pace(j)
+        if j["p"] >= ai.CRITICAL_AT:
+            add(0, "ai", T("{}: {:.0f}% of the {} left", account_name(c), 100 - j['p'], L(j['r']).lower()) if j["r"] == "Week" else T("{}: {:.0f}% left ({})", account_name(c), 100 - j['p'], L(j['r']).lower()), h, first_up(outlook(j)))
+        elif r and r["runs_out"] and j["p"] >= 45 and (j["d"] or 0) > 86400:
+            add(1, "ai", T("{} runs out before it renews", account_name(c)), h, first_up(outlook(j)))
+    for u, s in infra.sites.items():
+        h = f"/infra#site-{n.slug(s['name'])}"
+        if not s["ok"]:
+            add(0, "infra", T("{} is down", s['name']), h, T("{}, for {}", L(s['code']) if isinstance(s['code'], str) else T('error {}', s['code']), n.duration(now - (s['down_since'] or now))))
+        if s.get("tls_expires") and s["tls_expires"] - now < 14 * 86400:
+            add(0 if s["tls_expires"] - now < 4 * 86400 else 1, "infra", T("{} certificate expires in {}", s['name'], n.plural(int((s['tls_expires'] - now) // 86400), T('day'), T('days'))), h)
+        if (s.get("page") or {}).get("noindex"):
+            add(0, "infra", T("{} is set to noindex", s['name']), h, T("Google will not show the home page"))
+    for d, x in infra.domains.items():
+        if x.get("expires") and x["expires"] - now < 45 * 86400:
+            s = next((s for u, s in infra.sites.items() if infra.root(u) == d), None)
+            add(0 if x["expires"] - now < 7 * 86400 else 1, "infra", T("Domain {} expires in {}", d, n.plural(int((x['expires'] - now) // 86400), T('day'), T('days'))), f"/infra#site-{n.slug(s['name'])}" if s else "/infra",
+                T("Expires on {:%Y-%m-%d}, according to the official registry", datetime.fromtimestamp(x['expires'])))
+    for d in infra.servers.values():
+        if not d["ok"]:
+            add(0, "infra", T("Dokploy {} is down", d['name']), f"/infra#server-{d['id']}")
+        elif d["msg"]:
+            add(1, "infra", f"Dokploy {d['name']}: {L(d['msg'])}", f"/infra#server-{d['id']}")
+        for s in d["services"]:
+            u = s["last"]
+            if u and u["st"] == "error":
+                add(1, "infra", T("{} deploy failed", s['name']), f"/infra#server-{d['id']}", f"{d['name']}, {n.ago(u['start'])}")
+            elif s["st"] == "error":
+                add(1, "infra", T("{} has an error in Dokploy", s['name']), f"/infra#server-{d['id']}", d["name"])
+        bad_ones = [c for c in d["containers"] if c["bad"]]
+        if bad_ones:
+            add(1, "infra", n.plural(len(bad_ones), T("container is unhealthy"), T("containers are unhealthy")), f"/infra#server-{d['id']}", d["name"])
+        sb = infra.without_backup(d)
+        if sb:
+            add(1, "infra", T("No recent backup: {}", ', '.join(s['name'] for s in sb)), f"/infra#server-{d['id']}", T("{}. Overdue or never recorded in Dokploy", d['name']))
+        if d["disk"] and d["disk"]["usedBytes"] / d["disk"]["totalBytes"] > .85:
+            add(0, "infra", T("{} disk at {:.0f}%", d['name'], 100 * d['disk']['usedBytes'] / d['disk']['totalBytes']), f"/infra#server-{d['id']}")
+    at = gh.active_repos()
+    cr = [(r, gh.severe(r)[0]) for r in at if gh.severe(r)[0]]
+    if cr:
+        add(1, "code", T("{} in {}", n.plural(sum(x for _, x in cr), T('critical vulnerability'), T('critical vulnerabilities')), n.plural(len(cr), T('repository'), T('repositories'))), "/code#vulnerabilities",
+            ", ".join(f"{r['name']} {x}" for r, x in sorted(cr, key=lambda y: -y[1])))
+    for r in at:
+        if r["ci"] in ("FAILURE", "ERROR"):
+            add(1, "code", T("Build failing in {}", r['name']), f"/code#repo-{r['id']}", "; ".join(f"{c['name']}: {c['detail']}" for c in r["ci_failures"][:2]))
+    rev = gh.data.get("rev") or []
+    if rev:
+        add(1, "code", T("{} your review", n.plural(len(rev), T('PR awaits'), T('PRs await'))), "/code#prs")
+    prec = [i for i in ag.items if i["st"] == "needs_you"]
+    if prec:
+        add(0, "agents", T("{} needs you", prec[0]['bot']) if len(prec) == 1 else T("{} bot items need you", len(prec)), "/agents#queue", prec[0]["question"] or prec[0]["title"])
+    at = n.read_json(n.STATE / "update.json", {})
+    if at.get("error") and (at.get("kind") == "version" or now - (at.get("ok_at") or 0) > 6 * 3600):
+        add(1, "infra", T("The dashboard could not update itself"), "/agents#versions", T(*at["error"]))
+    for a in ag.roster:
+        if a.get("alert"):
+            add(1, "agents", f"{a['name']}: {a['alert']}", "/agents")
+    if ai.router and not ai.router["ok"]:
+        add(0, "ai", T("9router is not responding"), "/ai#router")
+    m = infra.machine
+    if m.get("disk_pct", 0) > 88:
+        add(0, "infra", T("This machine's disk is at {:.0f}%", m['disk_pct']), "/infra#machine")
+    if m.get("ram", 0) > 92:
+        add(0, "infra", T("This machine's memory is at {:.0f}%", m['ram']), "/infra#machine")
+    if m.get("failures"):
+        add(1, "infra", T("Failed service: {}", ', '.join(m['failures'])), "/infra#machine")
+    for s in seo.sites():
+        p = seo.d(s["id"], "posts")
+        not_indexed = [x for x in (p or {}).get("posts", []) if 2 * 86400 < now - x["t"] < 7 * 86400 and seo.inspected.get(x["url"]) and not seo.inspected[x["url"]]["ok"]]
+        if not_indexed:
+            add(1, "seo", T("{} from Google after 2 days", n.plural(len(not_indexed), T('post still missing'), T('posts still missing'))), f"/seo#publishing-{s['id']}", not_indexed[0]["title"])
+    P.sort(key=lambda p: p["g"])
+    return P
+
+
+# ── what happened ───────────────────────────────────────────────
+def events(hours=30):
+    """Single timeline: [(time, area, text as HTML, detail)]."""
+    E, since = [], time.time() - hours * 3600
+    for s in seo.sites():
+        for p in (seo.d(s["id"], "posts") or {}).get("posts", []):
+            E.append((p["t"], "seo", external(p["url"], p["title"]), T("published")))
+    for d in infra.servers.values():
+        for x in d["deploys"][:40]:
+            ok = {"done": T("live#2"), "error": T("failed"), "running": T("rolling out now")}.get(x["st"], x["st"])
+            E.append((x["end"] or x["start"], "infra", e(x["service"]), f"deploy {ok}: {x['title'][:70]}"))
+    for q in infra.outages:
+        name = infra.sites.get(q["u"], {}).get("name", q["u"])
+        E.append((q["start"], "infra", e(name), T("went down, {}", q['reason'])))
+        if q["end"]:
+            E.append((q["end"], "infra", e(name), T("came back after {}", n.duration(q['end'] - q['start']))))
+    for r in gh.data.get("repos", []):
+        group = None
+        for c in r["commits"]:  # back-to-back commits in one repository become one line
+            if group and group[0] - c["t"] < 2700:
+                group[2] += 1
+                continue
+            group = [c["t"], c, 1]
+            E.append((c["t"], "code", group, r))
+        for p in r["prs"]:
+            E.append((p["start"], "code", external(p["url"], p["title"]), T("PR opened in {} by {}", r['name'], p['by'])))
+    for i in ag.items:
+        if i["st"] == "done" and i["end"]:
+            E.append((i["end"], "agents", e(i["title"]), T("done by {}", i['bot'])))
+        elif i["st"] == "waiting":
+            E.append((i["t"], "agents", e(i["title"]), T("waiting on {}", i['bot'])))
+        elif i["st"] == "needs_you":
+            E.append((i["t"], "agents", e(i["title"]), T("{} needs you", i['bot'])))
+    for x in ag.runs:
+        E.append((x["t"], "agents", e(x["title"]), {"completed": T("automation finished"), "failed": T("automation failed")}.get(x["st"], T("automation ") + x["st"])))
+    out = []
+    for t, a, h, detail in sorted((x for x in E if since < x[0] <= time.time() + 60), key=lambda x: -x[0]):
+        if isinstance(h, list):
+            detail, h = T("{} commits in {}", h[2], detail['name']) if h[2] > 1 else T("commit in {}", detail['name']), external(h[1]["url"], h[1]["title"])
+        out.append((t, a, h, detail))
+    return out
+
+
+def event_list(ev):
+    return '<ol class="feed">' + "".join(f'<li data-area="{a}"><time>{clock(t) if iso_day(t) == iso_day(time.time()) else n.when(t)}</time><i></i><div><p>{h}</p><small>{e(detail)}</small></div></li>' for t, a, h, detail in ev) + "</ol>"
+
+
+# ── the ribbon of the day ───────────────────────────────────────
+def ribbon():
+    z = n.midnight()
+    now, x = time.time(), lambda t: f"{day_label(t):.3f}%"
+    strips = []
+    # AI: tokens every 15 min, renewals and projected end
+    b0 = int(z // 900)
+    tot = [sum(u.get(b0 + i, (0, 0))[1] for u in ai.usage.values()) for i in range(96)]
+    top = max(tot) or 1
+    m = "".join(f'<i class="bar" style="left:{i / .96:.3f}%;height:{max(4, 100 * (v / top) ** .6):.0f}%" data-d="{clock(z + i * 900)}, {n.compact(v)} tokens{"".join(f"{chr(10)}{e(f)} {n.compact(u[b0 + i][1])}" for f, u in ai.usage.items() if b0 + i in u)}"></i>' for i, v in enumerate(tot) if v)
+    for c in ai.accounts.values():
+        for j in ai.current_windows(c):
+            if j["z"] and now < j["z"] < z + 86400:
+                m += f'<i class="pin" style="left:{x(j["z"])}" data-d="{T("{}, {} renews ({})", clock(j["z"]), e(account_name(c)), e(L(j["r"]).lower()))}">{ic("clock")}</i>'
+            r = ai.pace(j)
+            if r and r["runs_out"] and j["p"] >= 45 and now + r["runs_out"] < z + 86400:
+                t = now + r["runs_out"]
+                m += f'<i class="end" style="--at:{x(t)}" data-d="{T("{}, at the average pace {} runs out ({})", clock(t), e(account_name(c)), e(L(j["r"]).lower()))}">{ic("crit")}<b>{T("runs out")}</b></i>'
+    strips.append(("ai", T("AI"), m))
+    m = ""
+    for r in ag.runs:
+        if r["t"] >= z:
+            m += f'<i class="dot" style="left:{x(r["t"])}" data-d="{clock(r["t"])}, {e(r["title"])}"></i>'
+    for i in ag.items:
+        if i["end"] and i["end"] >= z:
+            m += f'<i class="dot" style="left:{x(i["end"])}" data-d="{T("{}, done: {}", clock(i["end"]), e(i["title"]))}"></i>'
+    upcoming = [(t, a) for a in ag.automations if a["on"] for t in ag.occurrences(a, z + 86400)]
+    m += "".join(f'<i class="ring" style="left:{x(t)}" data-d="{clock(t)}, {e(a["name"])}{chr(10)}{e(a["bot"])}"></i>' for t, a in upcoming)
+    strips.append(("agents", T("Agents"), m))
+    cs = collections.defaultdict(collections.Counter)
+    for r in gh.data.get("repos", []):
+        for c in r["commits"]:
+            if c["t"] >= z:
+                cs[int((c["t"] - z) // 900)][r["name"]] += 1
+    top = max((sum(c.values()) for c in cs.values()), default=1)
+    strips.append(("code", T("Code"), "".join(
+        f'<i class="bar" style="left:{b / .96:.3f}%;height:{max(18, 100 * sum(c.values()) / top):.0f}%" data-d="{clock(z + b * 900)}, {n.plural(sum(c.values()), "commit", "commits")}{chr(10)}{e(", ".join(c))}"></i>' for b, c in sorted(cs.items()))))
+    m = ""
+    for d in infra.servers.values():
+        for p in d["deploys"]:
+            if p["start"] >= z:
+                m += (f'<i class="pill{" bad" if p["st"] == "error" else ""}" style="left:{x(p["start"])};width:max(9px,{(p["dur"] or 60) / 864:.3f}%)" '
+                      f'data-d="{clock(p["start"])}, {T("deploy of {}", e(p["service"]))}{T(" failed") if p["st"] == "error" else f" {T("in {}", n.duration(p["dur"]))}" if p["dur"] else ""}{chr(10)}{e(p["title"][:80])}"></i>')
+        m += "".join(f'<i class="square" style="left:{x(b["t"])}" data-d="{T("{}, {} backup", clock(b["t"]), e(b["service"]))}"></i>' for b in d["backups"] if b["t"] >= z)
+    for q in infra.outages:
+        if (q["end"] or now) >= z:
+            a = max(q["start"], z)
+            m += f'<i class="pill bad" style="left:{x(a)};width:max(5px,{((q["end"] or now) - a) / 864:.3f}%)" data-d="{T("{}, {} down", clock(a), e(infra.sites.get(q["u"], {}).get("name", "")))}"></i>'
+    strips.append(("infra", "Infra", m))
+    m = ""
+    ss = [s for s in seo.sites() if not s.get("auto")] or seo.sites()[:1]
+    for s in ss[:1]:
+        hs = [(t, v) for t, v in (seo.d(s["id"], "ga4") or {}).get("hours", []) if t >= z]
+        top = max((v for _, v in hs), default=1) or 1
+        m += "".join(f'<i class="backdrop" style="left:{x(t)};height:{100 * v / top:.0f}%" data-d="{T("{}, {} in the hour", clock(t), n.plural(v, T("visitor"), T("visitors")))}"></i>' for t, v in hs)
+    for s in ss:
+        m += "".join(f'<i class="dot" style="left:{x(p["t"])}" data-d="{T("{}, published{}{}", clock(p["t"]), chr(10), e(p["title"]))}"></i>' for p in (seo.d(s["id"], "posts") or {}).get("posts", []) if p["t"] >= z)
+        m += "".join(f'<i class="ring" style="left:{x(a["t"])}" data-d="{T("{}, scheduled{}{}", clock(a["t"]), chr(10), e(a["title"]))}"></i>' for a in (seo.d(s["id"], "schedule") or {}).get("scheduled", []) if a["t"] < z + 86400)
+    strips.append(("seo", "Site", m))
+    lanes = "".join(f'<div class="lane" data-area="{a}"><span>{r}</span><div>{m}</div></div>' for a, r, m in strips)
+    axis = "".join(f'<span style="left:{h / .24:.3f}%">{h}h</span>' for h in range(0, 24, 3))
+    return (f'<section class="ribbon" aria-label="{T("Today, hour by hour")}"><div class="lanes" data-now style="--x:{day_label(now):.3f}">{lanes}<div class="now-line"><b>{clock(now)}</b></div></div>'
+            f'<div class="axis"><div>{axis}</div></div><p class="key-row"><span><i class="dot"></i>{T("happened")}</span><span><i class="ring"></i>{T("planned#2")}</span><span><i class="pill"></i>deploy</span><span><i class="square"></i>{T("backup")}</span><span><i class="bar"></i>{T("volume per 15 min")}</span></p></section>')
+
+
+# ── Today ───────────────────────────────────────────────────────
+def tank(k, c):
+    j = tightest(c)
+    ident = ai.PROV[c["prov"]]
+    name = c["name"].split("@")[0]
+    if not j:
+        return f'<li class="tank"><div class="vessel empty"></div><b>?</b><a href="/ai#{anchor(k)}">{ident}</a><small>{e(name)}</small><small>{e(L(c["error"]) or T("no quota"))}</small></li>'
+    r, left_pct = ai.pace(j), 100 - j["p"]
+    mark = f'<em style="bottom:{max(0, 100 - r["ideal"]):.0f}%"></em>' if r else ""
+    pz = T("used up") if left_pct < .5 else T("runs out {}", n.when(time.time() + r['runs_out']).removeprefix(T('today '))) if r and r["runs_out"] and j["p"] >= 45 else T("renews {}", n.when(j['z']).removeprefix(T('today ')).rsplit(' ', 1)[0] if j['z'] and iso_day(j['z']) != iso_day(time.time()) else clock(j['z'])) if j["z"] else T("full")
+    return (f'<li class="tank{" low" if j["p"] >= ai.CRITICAL_AT else ""}" data-d="{T("{}, {}{}{:.0f}% used{}{}{}", e(account_name(c)), e(L(j["r"]).lower()), chr(10), j["p"], T(", ideal so far {:.0f}%", r["ideal"]) if r else "", chr(10), e(outlook(j)))}">'
+            f'<div class="vessel" style="--p:{left_pct:.1f}"><i class="liquid"></i>{mark}</div><b>{left_pct:.0f}%</b><a href="/ai#{anchor(k)}">{ident}</a><small>{e(name)}</small><small class="pz">{e(pz)}</small></li>')
+
+
+def tile(area, heading, href, body, cls=""):
+    return f'<section class="p {cls}" data-area="{area}"><h2><a href="{href}">{heading}{ic("ir")}</a></h2>{body}</section>'
+
+
+def response_text(s):
+    """Response time as text; empty while there is no reading."""
+    return f"{n.thousands(s['ms'])} ms" if s["ok"] and s["ms"] is not None else ""
+
+
+BLOCKED = T("the site's protection blocked the check")
+
+
+def site_strip(u):
+    """48 cells of 30 min with the average response; None = no reading."""
+    b, h = int(time.time() // 1800), infra.hist.get(u, {})
+    vs, ds = [], []
+    for k in range(b - 47, b + 1):
+        x = h.get(str(k))
+        t = clock(k * 1800)
+        if not x or not x[0]:
+            vs.append(None)
+            ds.append(T("{}, no reading", t))
+        else:
+            vs.append(x[2] / x[1] if x[1] else 0)
+            ds.append(f"{t}, {x[2] / x[1]:.0f} ms" + (T(", {} of {} failed", x[0] - x[1], x[0]) if x[1] < x[0] else "") if x[1] else T("{}, down", t))
+    return vs, ds
+
+
+def today():
+    ps = pending()
+    k = len(ps)
+    hj = datetime.now()
+    data = T("{0}, {2} {1}", WEEKDAYS[hj.weekday()], hj.day, MONTHS[hj.month - 1])
+    headline = T("All clear") if not k else f"<b>{NUMBERS.get(k, k)}</b> {T("{} you", T('thing needs') if k == 1 else T('things need'))}"
+    li = "".join(f'<li data-area="{p["a"]}" class="g{p["g"]}"><a href="{p["h"]}"><span class="sel">{ic("crit" if not p["g"] else "warn")}</span><span><strong>{e(p["t"])}</strong>{f"<small>{e(p["detail"])}</small>" if p["detail"] else ""}</span>{ic("ir")}</a></li>' for p in ps)
+    todo = f'<ul class="tasks">{li}</ul>' if li else ""
+    pcs = []
+    # plans
+    cs = sorted(ai.accounts.items(), key=lambda kc: -(tightest(kc[1]) or {"p": -1})["p"])
+    pcs.append(tile("ai", T("What is left in your plans"), "/ai", f'<ul class="tanks">{"".join(tank(k, c) for k, c in cs)}</ul>' if cs else empty(T("No account connected.")), "p-ai"))
+    # audience
+    ss = seo.sites()
+    s = next((s for s in ss if not s.get("auto")), ss[0] if ss else None)
+    if s:
+        v, g = seo.live.get(s["id"]), seo.d(s["id"], "gsc")
+        c = ""
+        if v:
+            tp = max(v["min"]) or 1
+            c = (f'<div class="giant"><b data-rt="{e(s["id"])}">{v["n"]}</b><span>{T("{} on {} in the last half hour", T("person") if v["n"] == 1 else T("people"), e(s["name"]))}</span></div>'
+                 f'<div class="minutes" role="img" aria-label="{T("Visitors per minute over the last 30 minutes")}" data-rtm="{e(s["id"])}">' + "".join(f'<i style="--v:{x / tp:.2f}" data-d="{T("{} min ago, {}", 29 - i, n.plural(x, T("person"), T("people")))}"></i>' for i, x in enumerate(v["min"])) + "</div>")
+        if g:
+            a, b = seo.total(g["c"], 7), seo.total(g["c"], 7, 1)
+            c += f'<p class="line"><strong>{n.thousands(a)}</strong> {T("Google clicks in 7 days {}", delta(a, b))}</p>'
+        p, a = seo.d(s["id"], "posts"), seo.d(s["id"], "schedule")
+        if p:
+            nh = sum(x["t"] >= n.midnight() for x in p["posts"])
+            na = sum(x["loc"].startswith("en") for x in (a or {}).get("scheduled", []))
+            c += f'<p class="line"><strong>{nh}</strong> {T("{} today,", "post" if nh == 1 else "posts")} <strong>{na}</strong> {T("scheduled") if na == 1 else T("scheduled#2")}</p>'
+        pcs.append(tile("seo", T("Who is reading"), "/seo", c or empty(T("Connect Analytics to see who is on the site.")), "p-seo"))
+        r = seo.d(s["id"], "raptive")
+        if r:
+            a, b, f = seo.total(r["g"], 28), seo.total(r["g"], 28, 1), date.fromisoformat(r["end"])
+            tp = max(r["g"][-28:]) or 1
+            bs = "".join(f'<i style="--v:{x / tp:.2f}" data-d="{n.short_date(f - timedelta(27 - i))}, {n.usd(x)}"></i>' for i, x in enumerate(r["g"][-28:]))
+            pcs.append(tile("revenue", T("Revenue"), "/seo#revenue", f'<div class="giant"><b>{n.usd(a)}</b><span>{T("in 28 days {}", delta(a, b))}</span></div><div class="minutes">{bs}</div>'
+                            f'<p class="line"><strong>{n.usd(r["g"][-1])}</strong> {T("on the last closed day, {:%m/%d}", f)}</p>', "p-revenue"))
+    # agents
+    lin, at = "", sum(x["active"] for a in ag.roster for x in a["sessions"])
+    for a in ag.roster:
+        v = ag.activity(a["name"])
+        v = [v[i] + v[i + 1] for i in range(0, 96, 2)]
+        b = int(time.time() // 900)
+        live_values = sum(x["active"] for x in a["sessions"])
+        st = badge("live", T("working")) if live_values else badge("off", T("off")) if a["on"] is False else badge("ok", n.plural(len(a["sessions"]), T("session"), T("sessions")) if a["sessions"] else a.get("note") or T("idle"))
+        lin += f'<li><strong>{e(a["name"])}</strong>{strip([x or None for x in v], [T("{}, {} activity", clock((b - 95 + 2 * i) * 900), T("with") if x else T("no")) for i, x in enumerate(v)], T("{} activity over 24 hours", a["name"]))}{st}</li>'
+    next_at = next((a for a in ag.automations if a["on"] and a["next_at"] and a["next_at"] > time.time()), None)
+    pcs.append(tile("agents", n.plural(at, T("session working"), T("sessions working")) if at else T("Agents idle"), "/agents", f'<ul class="scheduled">{lin}</ul>'
+                    + (f'<p class="line">{T("Next:")} <strong>{e(next_at["name"])}</strong>, {n.when(next_at["next_at"])}</p>' if next_at else ""), "p-agents"))
+    # code
+    rs = gh.data.get("repos", [])
+    if rs:
+        days = [(date.today() - timedelta(29 - i)).isoformat() for i in range(30)]
+        cd = [sum(r["days"].get(d, 0) for r in rs) for d in days]
+        tp = max(cd) or 1
+        cr = sum(gh.severe(r)[0] for r in gh.active_repos())
+        failing = [r for r in gh.active_repos() if r["ci"] in ("FAILURE", "ERROR")]
+        pcs.append(tile("code", T("Code"), "/code", f'<div class="giant"><b>{n.thousands(sum(r["n_commits"] for r in rs))}</b><span>{T("commits in 30 days")}</span></div>'
+                        f'<div class="minutes">{"".join(f"""<i style="--v:{x / tp:.2f}" data-d="{n.short_date(date.fromisoformat(days[i]))}, {n.plural(x, "commit", "commits")}"></i>""" for i, x in enumerate(cd))}</div>'
+                        f'<p class="line"><strong>{sum(r["n_prs"] for r in rs)}</strong> {T("open PRs,")} <strong>{cr}</strong> {T("{},", T("critical vulnerability#2") if cr == 1 else T("critical vulnerabilities#2"))} ' + (f'<strong>{len(failing)}</strong> {T("broken build")}' if len(failing) == 1 else f'<strong>{len(failing)}</strong> {T("broken builds")}' if failing else T("builds passing")) + "</p>", "p-code"))
+    # sites and servers
+    li = ""
+    for u, s in infra.sites.items():
+        v, ds = site_strip(u)
+        li += f'<li><a href="/infra#site-{n.slug(s["name"])}">{e(s["name"])}</a>{strip(v, ds, T("{} response time over 24 hours", s["name"]))}<b>{badge("warn", T("blocked")) if s.get("blocked") else response_text(s) if s["ok"] else badge("crit", T("down"))}</b></li>'
+    sv = ""
+    for d in infra.servers.values():
+        disk_pct = d["disk"]
+        sv += (f'<div class="sv"><strong>{e(d["name"])}</strong>' + (meter("CPU", d["cpu"], f"{d['cpu']:.0f}%") if d.get("cpu") is not None else "") + (meter(T("Memory"), 100 * d["mem"] / d["mem_total"], n.gb(d["mem"])) if d.get("mem") and d.get("mem_total") else "")
+               + (meter(T("Disk"), 100 * disk_pct["usedBytes"] / disk_pct["totalBytes"], f"{100 * disk_pct['usedBytes'] / disk_pct['totalBytes']:.0f}%") if disk_pct else "") + (f'<p class="line">{e(L(d["msg"]))}</p>' if d["msg"] else "") + "</div>")
+    no = sum(s["ok"] for s in infra.sites.values())
+    pcs.append(tile("infra", T("{} of {} sites up", no, len(infra.sites)) if infra.sites else "Sites", "/infra", f'<ul class="sts">{li}</ul><div class="svs">{sv}</div>', "p-infra"))
+    m = infra.machine
+    if m.get("ram_total"):
+        pcs.append(tile("machine", T("This machine"), "/infra#machine", f'<div class="giant"><b><span data-v="cpu">{m["cpu"] or 0:.0f}</span>%</b><span>{T("of CPU, {} cores", m["cores"])}</span></div><figure class="live" data-live="cpu" data-s="{",".join(map(str, infra.trend["cpu"]))}" aria-label="{T("CPU over the last hour")}"></figure>'
+                        + meter(T("Memory"), m["ram"], T("{} of {}", n.gb(m['ram_used']), n.gb(m['ram_total'])), "v-ram") + meter(T("Disk"), m["disk_pct"], T("{} free", n.gb(m['disk_free']))), "p-machine"))
+    pcs.append(f'<section class="p p-feed"><h2>{T("Just happened")}</h2>{event_list(events()[:18])}</section>')
+    return screen("today", f'{ribbon()}<div class="mosaic">{"".join(pcs)}</div>', headline, data, todo)
+
+
+# ── AI ──────────────────────────────────────────────────────────
+def burn(k, j):
+    """Measured use across the window against the ideal pace."""
+    if not j["z"] or not j["d"]:
+        return ""
+    t0, now, r = j["z"] - j["d"], time.time(), ai.pace(j)
+    pts = [p for p in ai.hist.get(k, {}).get(j["r"], []) if p[0] >= t0] + [[int(now), round(j["p"], 1)]]
+    return chart("burn", [], [], label=T("Use of the {} window so far: {:.0f}%", L(j['r']).lower(), j['p']), height=150, t0=int(t0), t1=int(j["z"]), pts=pts, runs_out=int(now + r["runs_out"]) if r and r["runs_out"] else None)
+
+
+def ai_account(k, c):
+    ident = anchor(k)
+    js = sorted(ai.current_windows(c), key=lambda j: -(j["d"] or 0))
+    ap = tightest(c)
+    cx = ""
+    for j in js:
+        r, left_pct = ai.pace(j), 100 - j["p"]
+        niv = " low" if j["p"] >= ai.CRITICAL_AT else ""
+        if r and r["x"]:
+            fr = T("{}× the ideal pace", n.thousands(r['x'], 1)) if r["x"] >= 1.05 else T("on pace")
+        else:
+            fr = T("unused") if not j["p"] else T("window just opened")
+        cx += (f'<div class="win{niv}"><div class="jt"><h3>{e(L(j["r"]))}</h3><b>{left_pct:.0f}%</b><span>{T("left")}</span></div>'
+               f'<div class="tube" style="--p:{left_pct:.1f}" data-d="{T("{:.1f}% used{}", j["p"], T("{}ideal so far {:.0f}%", chr(10), r["ideal"]) if r else "")}"><i class="liquid"></i>{f"<em style={chr(34)}left:{100 - r["ideal"]:.1f}%{chr(34)}></em>" if r else ""}</div>'
+               f'<p>{e(first_up(outlook(j)) or T("No renewal date"))}</p><p class="detail">{T("{:.0f}% used, {}", j["p"], fr)}</p></div>')
+    q = burn(k, ap) if ap and ap["p"] >= 1 and (ap["d"] or 0) > 86400 else ""
+    plan = f'<span class="tag">{e({"prolite": "Pro Lite"}.get(c["plan"], c["plan"]))}</span>' if c.get("plan") else ""
+    error = f'<p class="notice">{T("{} Showing the last reading, {}.", badge("warn", L(c["error"])), time_ago(c["t"]) if c.get("t") else T("no date"))}</p>' if c["error"] else ""
+    body = f'{error}<div class="windows">{cx or empty(T("This plan did not report any quota."))}</div>{f"<div class=qm><p class=detail>{T("{}: measured use, ideal pace and projection", e(L(ap["r"])))}</p>{q}</div>" if q else ""}'
+    return block(f'<small>{ai.PROV[c["prov"]]}</small>{e(c["name"])}', body, f"account{' featured' if ap and ap['p'] >= ai.CRITICAL_AT else ''}", "", plan + f'<span class="detail">via {e(f" {T('and')} ".join(map(L, c["sources"])))}</span>', ident)
+
+
+def usage_series(since, step, cuts):
+    """Tokens per tool summed in intervals of `step` seconds."""
+    out = []
+    for f, color in TOOLS.items():
+        u, v = ai.usage.get(f, {}), [0] * cuts
+        for b, x in u.items():
+            i = int((b * 900 - since) // step)
+            if 0 <= i < cuts:
+                v[i] += x[1]
+        if sum(v):
+            out.append({"n": f, "c": color, "v": v})
+    return out
+
+
+def nine_error(t):
+    """A provider's raw error in words."""
+    m = re.search(r"\b([45]\d\d)\b", str(t or ""))
+    k = int(m[1]) if m else 0
+    return (T("access denied") if k in (401, 403) else T("limit reached") if k == 429 else T("out of credit") if k == 402 else T("provider is down") if k >= 500 else T("with an error")) + (f" ({k})" if k else "")
+
+
+def page_ai():
+    cs = sorted(ai.accounts.items(), key=lambda kc: -(tightest(kc[1]) or {"p": -1})["p"])
+    worst = next(((k, c, tightest(c)) for k, c in cs if not c["error"] and tightest(c)), None)
+    headline, lead = T("No AI account connected"), ""
+    if worst:
+        k, c, j = worst
+        r = ai.pace(j)
+        if j["p"] >= 99.5:
+            headline = f"{e(account_name(c))} <b>{T("used up#2")}</b>"
+        elif r and r["runs_out"] and j["p"] >= 45:
+            q = n.when(time.time() + r["runs_out"])
+            headline = f"{T("{} runs out", e(account_name(c)))} <b>{q.replace(' ', T(' at '), 1)}</b>"
+        else:
+            headline = f"{T("Every plan")} <b>{T("has room to spare")}</b>"
+        slack = [account_name(x) for _, x in cs if tightest(x) and tightest(x)["p"] < 45 and x is not c]
+        lead = (f"{T("{:.0f}% left ({}).", 100 - j['p'], e(L(j['r']).lower()))} " + (f"{T("It does not renew until {}.", n.when(j['z']))} " if r and r["runs_out"] and j["z"] else "") + (T("With room to spare: {}.", e(', '.join(slack))) if slack else ""))
+    blocks = f'<div class="accounts">{"".join(ai_account(k, c) for k, c in cs)}</div>'
+    # tokens
+    now, z = time.time(), n.midnight()
+    h0 = (now // 3600 - 23) * 3600
+    figs = ""
+    for op, since, step, q, label in (("24h", h0, 3600, 24, lambda t: f"{datetime.fromtimestamp(t).hour}h"), ("7d", n.midnight(-6), 86400, 7, lambda t: f"{n.DOW[datetime.fromtimestamp(t).weekday()]} {n.short_date(datetime.fromtimestamp(t))}"),
+                                     ("30d", n.midnight(-29), 86400, 30, lambda t: f"{n.short_date(datetime.fromtimestamp(t))}")):
+        s = usage_series(since, step, q)
+        figs += f'<div data-se="period={op}">{legend(s) if len(s) > 1 else ""}{chart("bars", s, [label(since + i * step) for i in range(q)], "tok", T("Tokens by tool"), 390) if s else empty(T("No use recorded."))}</div>'
+    b0 = z // 900
+    tot = [sum(x[i] for u in ai.usage.values() for b, x in u.items() if b >= b0) for i in range(4)]
+    kp = "".join(f'<div><b>{v}</b><span>{t}</span></div>' for v, t in ((n.compact(tot[1]), T("tokens today")), (n.thousands(tot[0]), T("replies")), (n.compact(tot[2]), T("tokens generated")), (f"{100 * tot[3] / tot[1]:.0f}%" if tot[1] else "0%", T("read from cache"))))
+    blocks += block(T("Tokens by tool"), f'<div class="kp">{kp}</div>{figs}', "l8", T("Read from each tool's own logs on this machine"), choices("period", [("24h", "24 h"), ("7d", T("7 days")), ("30d", T("30 days"))], T("Period")))
+    figs = ""
+    color = lambda f: f'<i class="swatch" style="background:{TOOLS.get(f, "var(--text3)")}"></i>'
+    for op, start in (("24h", iso_day(now)), ("7d", iso_day(n.midnight(-6))), ("30d", iso_day(n.midnight(-29)))):
+        ls, ml = [], {}
+        for (f, p), days in ai.projects.items():
+            v = [sum(x[i] for d, x in days.items() if d >= start) for i in range(3)]
+            if v[1]:
+                ls.append((f"{color(f)}{e(p)}", v[1], f"{f}{T(", {} replies", n.thousands(v[0])) if v[0] else ''}"))
+        for (f, m), days in ai.log_models.items():
+            x = ml.setdefault(m, [0, 0, 0, {}])
+            for d, v in days.items():
+                if d >= start:
+                    for i in range(3):
+                        x[i] += v[i]
+                    x[3][f] = x[3].get(f, 0) + v[1]
+        mo = [(f"{color(max(x[3], key=x[3].get))}{e(m)}", x[1], T("{} generated, {}", n.compact(x[2]), ', '.join(sorted(x[3], key=lambda f: -x[3][f]))) if x[2] else ", ".join(x[3])) for m, x in ml.items() if x[1]]
+        figs += (f'<div data-se="period={op}"><div data-se="by=project">{bars(sorted(ls, key=lambda x: -x[1])[:10], n.compact)}</div>'
+                 f'<div data-se="by=model">{bars(sorted(mo, key=lambda x: -x[1])[:10], n.compact)}</div></div>')
+    blocks += block(T("Where they were spent"), figs, "l4", T("For the period selected here"), choices("by", [("project", T("Project")), ("model", T("Model"))], T("View by")))
+    # 9router
+    R = ai.router
+    if R:
+        hs = collections.Counter()
+        for h in R["hours"]:
+            hs[h["h"]] += h["n"]
+        h1 = int(now // 3600)
+        last = [h1 - 47 + i for i in range(48)]
+        kp = "".join(f'<div><b>{v}</b><span>{t}</span></div>' for v, t in ((n.thousands(R["n"]), T("requests today")), (n.compact(R["tk"]), "tokens"), (n.usd(R["usd"]), T("at API prices")), (f"{R['ms']} ms", T("to respond"))))
+        rows = [[f"<strong>{e(m['m'])}</strong>", e(m["p"]), n.thousands(m["n"]), n.compact(m["tk"] or 0), f"{100 * (m['c'] or 0) / m['tk']:.0f}%" if m["tk"] else "", (lambda l: f"{n.thousands(l['ttft'] / 1000, 1)} s" if l else "")(R["lat"].get(m["m"])),
+                 (lambda l: f"{n.thousands(l['p95'] / 1000, 1)} s" if l else "")(R["lat"].get(m["m"])), n.usd(m["usd"] or 0)] for m in R["models"]["7d"]]
+        body = (f'<div class="kp">{kp}</div>' + chart("bars", [{"n": T("Requests"), "c": "var(--c)", "v": [hs.get(h, 0) for h in last]}], [f"{n.DOW[datetime.fromtimestamp(h * 3600).weekday()]} {datetime.fromtimestamp(h * 3600).hour}h" for h in last], "int", T("Requests per hour in 9router, 48 hours"), 170)
+                 + table([(T("Model, 7 days"), ""), (T("Provider"), ""), (T("Requests"), "n"), ("Tokens", "n"), (T("From cache"), "n"), (T("First token"), "n"), (T("95% within"), "n"), (T("At API prices"), "n")], rows[:9]))
+        blocks += block("9router", body, "l8", T("API prices are only a reference: your accounts are subscriptions"), badge("ok", T("live#2")) if R["ok"] else badge("crit", T("not responding")), "router")
+        cx = []
+        for c in sorted(R["conns"], key=lambda c: (not c["active"], c["st"] in ("active", None), -c["tk"])):
+            st = badge("off", T("off#2")) if not c["active"] else badge("ok", T("active")) if c["st"] in ("active", None) else badge("warn", nine_error(c["error"]))
+            cx.append(f'<li><div><strong>{e(c["p"])}</strong><small>{e(c["name"].split("@")[0])}</small></div><span>{n.compact(c["tk"]) if c["tk"] else ""}</span>{st}</li>')
+        cl = bars([(e(c["k"]), c["tk"] or 0, T("{} requests, {}", n.thousands(c['n']), n.ago(n.epoch(c['t'] if c['t'].endswith('Z') else c['t'] + 'Z')))) for c in R["clients"]], n.compact)
+        blocks += block(T("Connections and clients"), f'<h3>{T("Who used it in 7 days")}</h3>{cl}<h3>{T("{} connections", len(R["conns"]))}</h3><ul class="conns">{"".join(cx)}</ul>', "l4 scroll follow")
+    m0 = (int(now // 1800) - 47) * 1800
+    vs = [sum(x["v"][i] for x in usage_series(m0, 1800, 48)) for i in range(48)]
+    side = skyline(vs, [f"{clock(m0 + i * 1800)}, {n.compact(v)} tokens" for i, v in enumerate(vs)], f"<b>{n.compact(sum(vs))}</b> {T("tokens in 24 hours")}") if sum(vs) else ""
+    return screen("ai", f'<div class="grid">{blocks}</div>', headline, lead, side)
+
+
+# ── Agents ──────────────────────────────────────────────────────
+def session_ident(i):
+    return "session-" + n.slug(str(i))
+
+
+def session_sheet(s):
+    """One session from the inside: pace, models and tokens."""
+    g, bs = "", s.get("b") or {}
+    if bs:
+        start, end = min(bs), max(bs)
+        step = next((p for p in (1, 2, 4, 8, 16, 32) if (end - start) // p < 60), 96)
+        v = [0] * ((end - start) // step + 1)
+        for b, t in bs.items():
+            v[(b - start) // step] += t
+        long = end - start > 96
+        label = [(lambda d: f"{n.DOW[d.weekday()]} {d:%H:%M}" if long else f"{d:%H:%M}")(datetime.fromtimestamp((start + i * step) * 900)) for i in range(len(v))]
+        g = f"<h3>{T("Tokens over the session")}</h3>" + chart("bars", [{"n": "Tokens", "c": "var(--c)", "v": v}], label, "tok", T("Tokens over the session"), 190)
+    ms = sorted((s.get("ms") or {}).items(), key=lambda x: -x[1][1])
+    cache = sum(v[3] for _, v in ms)
+    kp = "".join(f"<div><b>{v}</b><span>{t}</span></div>" for v, t in ((n.compact(s["tk"]), "tokens"), (n.thousands(s["n"]), T("replies")), (n.compact(s["out"]), T("tokens generated")), (f"{100 * cache / s['tk']:.0f}%" if s["tk"] else "0%", T("read from cache"))))
+    dl = [(T("Tool"), e(s["tool"])), (T("Where"), e(L(s["where"]))), (T("Started"), n.when(s["start"]) if s["start"] else ""), (T("Last activity"), n.when(s["end"])), (T("Start to finish"), n.duration(s["end"] - s["start"]) if s["start"] and s["end"] - s["start"] > 60 else ""), (T("Sub-agents"), str(s["subs"] or ""))]
+    tb = table([(T("Model"), ""), (T("Replies"), "n"), ("Tokens", "n"), (T("Generated"), "n"), (T("From cache"), "n")], [[e(m), n.thousands(v[0]), n.compact(v[1]), n.compact(v[2]), f"{100 * v[3] / v[1]:.0f}%" if v[1] else ""] for m, v in ms])
+    return sheet_template(session_ident(s["id"]), s["title"] or L(s["where"]), e(s["tool"]), f'<div class="kp">{kp}</div>{g}<dl>{"".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in dl if v)}</dl><h3>{T("Models used")}</h3>{tb}', "agents")
+
+
+def session_row(x):
+    detail = [e(L(x["where"]))] if x.get("where") else []
+    if x.get("m"):
+        detail.append(e(x["m"]))
+    if x.get("tk"):
+        detail.append(f"{n.compact(x['tk'])} tokens")
+    if x.get("t"):
+        detail.append(time_ago(x["t"]))
+    speech = n.strip_md(x.get("speech"))
+    speech = f'<blockquote>{e(speech[:260])}{"…" if len(speech) > 260 else ""}</blockquote>' if speech else ""
+    title = sheet(session_ident(x["log"]), x["heading"]) if x.get("log") in {s["id"] for s in ai.sessions[:18]} else e(x["heading"])
+    return f'<li class="{"active" if x["active"] else ""}">{badge("live" if x["active"] else "ok", T("working") if x["active"] else T("open"))}<div><strong>{title}</strong><small>{" · ".join(detail)}</small>{speech}</div></li>'
+
+
+def page_agents():
+    at = [(a, x) for a in ag.roster for x in a["sessions"] if x["active"]]
+    prec, tr, expected = ([i for i in ag.items if i["st"] in st] for st in (("needs_you",), ("working",), ("waiting", "planned")))
+    headline = (f"<b>{NUMBERS.get(len(at), len(at))}</b> {T("{} now", T('session working') if len(at) == 1 else T('sessions working'))}" if at else f"{T("All agents")} <b>{T("idle")}</b>")
+    ap = []
+    if prec:
+        ap.append(T("{} you.", n.plural(len(prec), T('queue item needs'), T('queue items need'))))
+    elif tr or expected:
+        ap.append(T("In the bot queue, {} in progress and {} waiting.", len(tr), len(expected)))
+    next_at = next((a for a in ag.automations if a["on"] and a["next_at"] and a["next_at"] > time.time()), None)
+    if next_at:
+        ap.append(T("Next automation {}: {}", n.when(next_at['next_at']), full_stop(next_at['name'])))
+    b, cards, ats = int(time.time() // 900), "", [ag.activity(a["name"]) for a in ag.roster]
+    for a, v in zip(ag.roster, ats):
+        live_values = any(x["active"] for x in a["sessions"])
+        st = badge("live", T("working")) if live_values else badge("off", T("off")) if a["on"] is False else badge("warn", T("no reading")) if a["on"] is None else badge("ok", T("on"))
+        ver = ag.versions.get(a["name"])
+        tk = sum(x[1] for bb, x in ai.usage.get(a["name"], {}).items() if bb >= n.midnight() // 900)
+        info = [T("version {}", ver['v']) + (T(", {} is out", ver['latest']) if ver["latest"] else "")] if ver else []
+        if tk:
+            info.append(T("{} tokens today", n.compact(tk)))
+        if a.get("note"):
+            info.append(a["note"])
+        for k, s in (a.get("platforms") or {}).items():
+            info.append(f"{k.capitalize()} {T('connected') if s == 'connected' else s}")
+        cards += block(e(a["name"]), strip([x or None for x in v], [T("{}, {} activity", clock((b - 95 + i) * 900), T('with') if x else T('no')) for i, x in enumerate(v)], T("{} activity over 24 hours", a['name']), "tall")
+                       + f'<div class="axis24"><span>{T("24 h ago")}</span><span>{T("now")}</span></div>' + (f'<ul class="session">{"".join(session_row(x) for x in a["sessions"])}</ul>' if a["sessions"] else empty(T("No open session.")))
+                       + (f'<p class="detail">{e(", ".join(info))}</p>' if info else ""), "agent full" if live_values else "agent", "", st)
+    body = f'<div class="ags5">{cards}</div>'
+
+    def history(i):
+        return f'<h3>{T("History")}</h3><ol class="feed hist">' + "".join(f'<li{" class=me" if q == T("You") else ""}><time>{n.when(t)}</time><i></i><div><p>{e(q)} {o}</p>{f"<small>{e(x)}</small>" if x else ""}</div></li>' for t, q, o, x in i["hist"]) + "</ol>" if i["hist"] else ""
+
+    def card(i):
+        note = f'<p>{e(i["note"][:300])}{"…" if len(i["note"]) > 300 else ""}</p>' if i["note"] else ""
+        ident = f"item-{i['number']}-{n.slug(i['bot'])}"
+        m = sheet_template(ident, i["title"], e(i["bot"]), f'{f"<h3>{T("Status")}</h3><p>{e(i["note"])}</p>" if i["note"] else ""}{f"<h3>{T("Done when")}</h3><p>{e(i["goal"])}</p>" if i["goal"] else ""}{history(i)}', "agents")
+        return f'<li><strong>{sheet(ident, i["title"])}</strong>{note}<small>{e(i["bot"])} · {T("planned ") if i["st"] == "planned" else ""}{time_ago(i["end"] or i["t"])}</small>{m}</li>'
+    fe = sorted((i for i in ag.items if i["st"] == "done"), key=lambda i: -(i["end"] or i["t"]))[:8]
+    col = lambda t, ls, k, vz: f'<div class="col {k}"><h3>{t} <b>{len(ls)}</b></h3>{f"<ul>{"".join(card(i) for i in ls)}</ul>" if ls else empty(vz)}</div>'
+    body += block(T("Bot queue"), f'<div class="cols">{col(T("Needs you"), prec, "expected", "") if prec else ""}{col(T("In progress"), tr, "tra", T("Nothing in progress."))}{col(T("Waiting"), expected, "", T("Nothing waiting."))}{col(T("Recently done"), fe, "", T("Nothing done yet."))}</div>', "l8", T("What the Orca bots opened. Waiting means another bot, a time or an event"), ident="queue")
+    lin = "".join(f'<li><time>{n.when(a["next_at"])}</time><div><strong>{e(a["name"])}</strong><small>{e(a["recurrence"])}{f" · {e(a["bot"])}" if a["bot"] else ""}</small></div></li>' for a in ag.automations if a["on"] and a["next_at"])
+    evt = "".join(f'<li><time>{T("event")}</time><div><strong>{e(a["name"])}</strong><small>{e(a["recurrence"])} · {e(a["bot"])}{f" {T("· last {}", n.when(a["last"]))}" if a["last"] else ""}</small></div></li>' for a in ag.automations if a["on"] and not a["next_at"])
+    body += block(T("Scheduled automations"), f'<ol class="schedule">{lin}{evt}</ol>' if lin or evt else empty(T("No automation enabled.")), "l4 scroll follow", T("{} in Orca", len(ag.automations)), ident="automations")
+    ls = []
+    for s in ai.sessions[:18]:
+        dur = (s["end"] or 0) - (s["start"] or s["end"] or 0)
+        ls.append([sheet(session_ident(s["id"]), s["title"] or L(s["where"])) + (f'<small>{e(L(s["where"]))}</small>' if s["title"] else ""), f'<i class="swatch" style="background:{TOOLS.get(s["tool"], "var(--text3)")}"></i>{e(s["tool"])}', e(s["m"]), n.compact(s["tk"]),
+                   n.thousands(s["n"]) if s["n"] else "", str(s["subs"]) if s["subs"] else "", n.duration(dur) if dur > 60 else "", time_ago(s["end"])])
+    body += block(T("Latest sessions"), table([(T("Session"), ""), (T("Tool"), ""), (T("Model"), "x"), ("Tokens", "n"), (T("Replies"), "n x"), (T("Sub-agents"), "n x"), (T("Duration"), "n x"), (T("Last activity"), "n")], ls) + "".join(session_sheet(s) for s in ai.sessions[:18]), "l12", T("From every tool. Click one to see its pace and models"))
+    vs = "".join(f'<li><strong>{e(k)}</strong><b>{e(v["v"])}</b>{badge("warn", T("{} is out", v["latest"])) if v["latest"] else badge("ok", T("up to date")) if v["checked"] else ""}</li>' for k, v in ag.versions.items())
+    at = n.read_json(n.STATE / "update.json", {})
+    if at.get("version"):
+        vs += f'<li><strong>{T("This dashboard")}</strong><b>{e(at["version"])}</b>{badge("warn", T("did not update")) if at.get("error") else badge("ok", T("up to date"))}</li>'
+    if vs:
+        body += block(T("Installed versions"), f'<ul class="versions">{vs}</ul>' + (f'<p class="detail">{e(T(*at["error"]))}</p>' if at.get("error") else ""), "l12", ident="versions")
+    who = [[a["name"] for a, v in zip(ag.roster, ats) if v[2 * i] or v[2 * i + 1]] for i in range(48)]
+    side = skyline([len(q) for q in who], [f"{clock((b - 95 + 2 * i) * 900)}, {', '.join(q) or T('nobody')}" for i, q in enumerate(who)], f"<b>{len({x for q in who for x in q})}</b> {T("agents active over 24 hours")}") if any(who) else ""
+    return screen("agents", f'<div class="grid">{body}</div>', headline, " ".join(ap), side)
+
+
+# ── Infra ───────────────────────────────────────────────────────
+PHASES = ("DNS", "Connect", "TLS", "Server", "Download")
+
+
+def site_sheet(u, s):
+    now = time.time()
+    dom = infra.domains.get(infra.root(u), {})
+    f = s.get("phases") or {}
+    tot = sum(f.values()) or 1
+    et = "".join(f'<li><span>{L(k)}</span><b>{f[k]} ms</b><i style="width:{max(.6, 100 * f[k] / tot):.1f}%"></i></li>' for k in PHASES if k in f)
+    v, ds = site_strip(u)
+    od = infra.where_hosted(u)
+    pg = s.get("page") or {}
+    dl = [(T("Address"), external(u, u.split("//")[1])), (T("Response"), f"{s['code']}" + (T(", {} to {}", n.plural(s['hops'], T('redirect'), T('redirects')), e(s.get('final'))) if s.get("hops") else "")),
+          (T("Hosting"), T("{}, on {}", e(od[1]['name']), e(od[0]['name'])) if od else e(s.get("srv") or T("not identified"))), (T("Edge server"), e(s.get("srv") or T("not reported")) + (f", cache {e(s['cache'])}" if s.get("cache") else "")),
+          (T("Certificate"), T("expires {:%Y-%m-%d}, in {} ({})", datetime.fromtimestamp(s['tls_expires']), n.duration(s['tls_expires'] - now), e(s.get('tls_issuer'))) if s.get("tls_expires") else T("no reading")),
+          (T("Domain"), T("expires {:%Y-%m-%d}, in {}", datetime.fromtimestamp(dom['expires']), n.duration(dom['expires'] - now)) if dom.get("expires") else T("this registry does not publish the date")),
+          (T("Title"), e(pg.get("title") or T("no title"))), (T("Description"), e(pg.get("desc") or T("no description"))), ("Google", badge("crit", T("noindex on the home page")) if pg.get("noindex") else badge("ok", T("home page is indexable")) if pg else T("no reading")),
+          (T("HTML size"), f"{n.thousands(pg['kb'])} KB" if pg.get("kb") else "")]
+    qs = [q for q in reversed(infra.outages) if q["u"] == u][:8]
+    updates = "".join(f'<div><b>{n.thousands(x, 2 if x < 99.95 else 0)}%</b><span>{t}</span></div>' if (x := infra.uptime(u, d)) is not None else "" for d, t in ((1, T("uptime over 24 h")), (7, T("over 7 days")), (30, T("over 30 days"))))
+    body = (f'<div class="kp">{updates}</div><h3>{T("Response over 24 hours")}</h3>{strip(v, ds, T("Response over 24 hours"), "tall")}<h3>{T("Latest visit, step by step")}</h3><ul class="steps">{et}</ul>'
+             + "<dl>" + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in dl if v) + f"</dl><h3>{T("Outages")}</h3>"
+             + ("<ul class=plain>" + "".join(f'<li>{n.when(q["start"])}: {e(L(q["reason"]))}, {T("lasted {}", n.duration(q["end"] - q["start"])) if q["end"] else T("still down")}</li>' for q in qs) + "</ul>" if qs else empty(T("None recorded since the dashboard started tracking."))))
+    return sheet_template(f"site-{n.slug(s['name'])}", s["name"], badge("warn", BLOCKED) if s.get("blocked") else badge("ok", ", ".join(x for x in (T("live#2"), response_text(s)) if x)) if s["ok"] else badge("crit", T("down")), body, "infra")
+
+
+def service_badge(s):
+    if s["kind"] in infra.DATABASES or s["kind"] == "Redis":
+        return badge("off", T("database"))  # Dokploy does not report the state of databases
+    return {"done": badge("ok", T("deployed")), "error": badge("crit", T("with an error")), "running": badge("live", T("deploying")), "idle": badge("off", T("stopped"))}.get(s["st"], badge("off", s["st"] or T("no status")))
+
+
+def server_block(d):
+    t = models = ""
+    disk_pct = d["disk"]
+    if d["msg"] or not d["ok"]:
+        return block(e(d["name"]), empty(e(L(d["msg"]) or T("It did not respond to the last check."))), "l6", ident=f"server-{d['id']}")
+    meds = (meter("CPU", d["cpu"], T("{}% of {} cores", n.thousands(d['cpu'], 1), d['cores'])) if d.get("cpu") is not None else "") + (meter(T("Container memory"), 100 * d["mem"] / d["mem_total"], T("{} of {}", n.gb(d['mem']), n.gb(d['mem_total']))) if d.get("mem") and d.get("mem_total") else "") \
+        + (meter(T("Disk"), 100 * disk_pct["usedBytes"] / disk_pct["totalBytes"], T("{} of {}", n.gb(disk_pct['usedBytes']), n.gb(disk_pct['totalBytes']))) if disk_pct else "")
+    groups = collections.OrderedDict()
+    for s in d["services"]:
+        groups.setdefault(s["proj"], []).append(s)
+    for proj, ss in sorted(groups.items()):
+        li = ""
+        for s in sorted(ss, key=lambda s: (s["stage"] != "production", s["kind"] in infra.DATABASES, s["name"].lower())):
+            ident = f"service-{n.slug(s['id'] or s['name'])}"
+            u = s["last"]
+            mem = sum(c["mem"] or 0 for c in s["containers"])
+            detail = " · ".join(x for x in (s["stage"] if s["stage"] != "production" else "", f"{n.gb(mem)}" if mem else "", f"deploy {n.ago(u['start'])}" if u else "", f"backup {n.ago(s['bk'])}" if s["bk"] else "") if x)
+            li += f'<li>{service_badge(s)}<div>{sheet(ident, s["name"])}<small>{e(detail or L(s["kind"]))}</small></div></li>'
+            deps = [x for x in d["deploys"] if x["sid"] == s["id"]][:12]
+            dl = [(T("Project"), f"{e(proj)}, {e(s['stage'])}"), (T("Type"), e(L(s["kind"]))), (T("Addresses"), "<br>".join(external(x, x.split("//")[1]) for x in s["hosts"])), (T("Last backup"), n.when(s["bk"]) if s["bk"] else T("none recorded") if s["kind"] in infra.DATABASES else "")]
+            body = "<dl>" + "".join(f"<dt>{a}</dt><dd>{b}</dd>" for a, b in dl if b) + "</dl>"
+            if s["containers"]:
+                body += f"<h3>{T("Containers")}</h3>" + table([(T("Name"), ""), ("CPU", "n"), (T("Memory"), "n"), (T("State"), "")], [[f'<span class="mono">{e(c["name"])}</span>', f"{n.thousands(c['cpu'], 1)}%" if c["cpu"] is not None else "", n.gb(c["mem"]) if c["mem"] else "", badge("crit" if c["bad"] else "ok", c["detail"])] for c in s["containers"]])
+            if deps:
+                body += "<h3>Deploys</h3>" + table([(T("When"), ""), (T("What"), ""), (T("Time"), "n"), ("", "")], [[n.when(x["start"]), e(x["title"]) + (f' <span class="mono">{x["com"]}</span>' if x["com"] else ""), n.duration(x["dur"]) if x["dur"] else "", badge({"done": "ok", "error": "crit", "running": "live"}.get(x["st"], "off"), {"done": T("done"), "error": T("failed"), "running": T("now")}.get(x["st"], x["st"]))] for x in deps])
+            models += sheet_template(ident, s["name"], service_badge(s), body, "infra")
+        t += f'<div class="proj"><h3>{e(proj)}</h3><ul class="svcs">{li}</ul></div>'
+    ds = [x for x in d["deploys"] if x["start"] > time.time() - 30 * 86400]
+    days = [(date.today() - timedelta(29 - i)).isoformat() for i in range(30)]
+    ct = lambda st: [sum(iso_day(x["start"]) == y and (x["st"] == "error") == st for x in ds) for y in days]
+    sr = [{"n": T("Finished"), "c": "var(--c)", "v": ct(False)}, {"n": T("Failed"), "c": "var(--crit)", "v": ct(True)}]
+    if not sum(sr[1]["v"]):
+        sr = sr[:1]
+    g = f'<h3>{T("{} in 30 days", n.plural(len(ds), "deploy", "deploys"))}</h3>{legend(sr) if len(sr) > 1 else ""}{chart("bars", sr, [n.short_date(date.fromisoformat(x)) for x in days], "int", T("Deploys per day"), 110)}'
+    top = sorted((c for c in d["containers"] if c["mem"]), key=lambda c: -c["mem"])[:7]
+    g += f"<h3>{T("Top memory use")}</h3>" + bars([(e(c["name"].split(".")[0][:46]), c["mem"], f"CPU {n.thousands(c['cpu'] or 0, 1)}%") for c in top], n.gb, T("No reading."))
+    bk, copies = d["backups"], ""
+    if bk:
+        last = collections.OrderedDict()
+        for b in sorted(bk, key=lambda b: -b["t"]):
+            last.setdefault(b["sid"], b)
+        late = {k: infra.overdue(d, k) for k in last}
+        never = "".join(f'<li>{badge("warn", s["name"])}<small>{T("no backup recorded")}</small></li>' for s in infra.without_backup(d) if not s["bk"])
+        copies = "<h3>Backups</h3><ul class=plain>" + never + "".join(f'<li>{badge("crit" if b["st"] != "done" else "warn" if late[b["sid"]] else "ok", b["service"])}<small>{T("overdue, last ") if late[b["sid"]] else ""}{n.when(b["t"])}{T(", to {}", e(b["dest"])) if b["dest"] else ""}</small></li>' for b in sorted(last.values(), key=lambda b: not late[b["sid"]])) + "</ul>"
+    if len(d["services"]) < 14:  # few services: the backups fill the left column
+        t += copies
+    else:
+        g += copies
+    tr = d.get("traefik") or {}
+    sub = " · ".join(x for x in (f"Dokploy {d['version']}" if d["version"] else "", f"Traefik {tr['v']}" + (T(", {} recommended", tr['latest']) if tr.get("latest") else "") if tr.get("v") else "", T("responds in {} ms", n.thousands(d['ms'])),
+                                 n.plural(sum(c["st"] == "running" for c in d["containers"]), T("container running"), T("containers running"))) if x)
+    return block(e(d["name"]), f'<div class="meds">{meds}</div><div class="two-cols"><div>{t}</div><div>{g}</div></div>{models}', "l12 host-card", sub, badge("ok", T("live#2")) + external(d["url"], T("open#3")), f"server-{d['id']}")
+
+
+def page_infra():
+    ss, now = infra.sites, time.time()
+    downs = [s for s in ss.values() if not s["ok"]]
+    if downs:
+        headline = f"<b>{e(downs[0]['name'])}</b> {T("is down")}" if len(downs) == 1 else f"<b>{len(downs)} sites</b> {T("down")}"
+    else:
+        headline = f"<b>{NUMBERS.get(len(ss), len(ss))}</b> {T("sites are\u00a0up, none down")}" if ss else T("No site added yet")
+    med = [s for s in ss.values() if response_text(s) and not s.get("blocked")]
+    slowest, rap = max(med, key=lambda s: s["ms"], default=None), min(med, key=lambda s: s["ms"], default=None)
+    ap = T("The fastest right now is {}, at {} ms. The slowest, {}, at {} ms.", e(rap['name']), n.thousands(rap['ms']), e(slowest['name']), n.thousands(slowest['ms'])) if rap and slowest and rap is not slowest else ""
+    ls, fs = "", ""
+    for u, s in ss.items():
+        v, ds = site_strip(u)
+        dom = infra.domains.get(infra.root(u), {})
+        td = lambda t, lim: f'<span class="{"short" if t and t - now < lim * 86400 else ""}">{n.duration(t - now) if t else T("no date")}</span>'
+        up = infra.uptime(u, 30)
+        ls += (f'<li class="{"" if s["ok"] else "is-down"}"><div class="who">{badge("warn" if s.get("blocked") else "ok" if s["ok"] else "crit")}<div>{sheet(f"site-{n.slug(s["name"])}", s["name"])}<small>{BLOCKED if s.get("blocked") else e(u.split("//")[1])}</small></div></div>{strip(v, ds, T("{} response time over 24 hours", s["name"]), "tall")}'
+               f'<div class="d"><b>{response_text(s) if s["ok"] else e(L(s["code"]) if isinstance(s["code"], str) else s["code"])}</b><small>{T("response")}</small></div><div class="d"><b>{f"{n.thousands(up, 2 if up < 99.95 else 0)}%" if up is not None else ""}</b><small>{T("uptime, 30d")}</small></div>'
+               f'<div class="d"><b>{td(s.get("tls_expires"), 14)}</b><small>{T("certificate")}</small></div><div class="d"><b>{td(dom.get("expires"), 45)}</b><small>{T("domain")}</small></div></li>')
+        fs += site_sheet(u, s)
+    body = block("Sites", f'<ul class="site-list">{ls}</ul>{fs}' if ls else empty(f"{T("Add one with")} <code>panel site https://…</code>."), "l12", T("One full visit per minute. Click a name for steps, certificate, title and outages"), ident="sites")
+    body += "".join(server_block(d) for d in infra.servers.values())
+    m = infra.machine
+    if m.get("ram_total"):
+        sr = infra.trend
+        nu = "".join(f'<i style="--v:{x / 100:.3f}" data-n="{i}"></i>' for i, x in enumerate(m["per_core"]))
+        av = [x for x in (f"{n.plural(m['updates'], T('pending update'), T('pending updates'))}" + (T(", {} security", m['security']) if m.get("security") else "") if m.get("updates") else "", T("needs a reboot") if m.get("reboot") else "", T("up for {}", n.duration(m['up'])), f"kernel {m.get('kernel')}") if x]
+        c = (f'<div class="alive"><div><h3>CPU <b><span data-v="cpu">{m["cpu"] or 0:.0f}</span>%</b></h3><figure class="live" data-live="cpu" data-s="{",".join(map(str, sr["cpu"]))}" aria-label="{T("CPU over the last hour")}"></figure><div class="per_core" role="img" aria-label="{T("Use of each core")}">{nu}</div></div>'
+             f'<div><h3>{T("Memory")} <b><span data-v="ram">{m["ram"]:.0f}</span>%</b></h3><figure class="live" data-live="ram" data-s="{",".join(map(str, sr["ram"]))}" aria-label="{T("Memory over the last hour")}"></figure><p class="detail">{T("{} used of {}, {} cache", n.gb(m["ram_used"]), n.gb(m["ram_total"]), n.gb(m["cache"]))}</p></div>'
+             f'<div><h3>{T("Network")} <b><span data-v="rx">0</span></b></h3><figure class="live" data-live="rx" data-s="{",".join(map(str, sr["rx"]))}" aria-label="{T("Download over the last hour")}"></figure><p class="detail">{T("receiving, and sending")} <span data-v="tx">0</span></p></div>'
+             f'<div>{meter(T("Disk"), m["disk_pct"], T("{} of {}", n.gb(m["disk_used"]), n.gb(m["disk_total"])))}<p class="detail">{e(", ".join(av))}</p><p class="detail">{T("Load {}", " / ".join(n.thousands(x, 2) for x in m["load_avg"]))}</p></div></div>'
+             + table([(T("Program"), ""), ("CPU", "n"), (T("Memory"), "n"), (T("Processes"), "n")], [[f"<strong>{e(p['name'])}</strong>", f"{n.thousands(p['cpu'], 1)}%", n.gb(p["mem"]), str(p["n"])] for p in infra.top_procs], empty=T("Measuring programs…")))
+        body += block(T("This machine"), c, "l8 machine full", T("{}, live", e(socket.gethostname())), ident="machine")
+    li = ""
+    for p in infra.network:
+        expiring = p["exp"] and p["exp"] < now
+        st = badge("ok", T("this one")) if p["me"] else badge("ok", T("on")) if p["on"] else badge("off", n.ago(p["seen"]) if p["seen"] else T("off"))
+        li += f'<li><div><strong>{e(p["name"])}</strong><small>{e(p["so"])} · {e(p["ip"])}{T(" · key expired") if expiring else f" {T("· key until {:%m/%d}", datetime.fromtimestamp(p["exp"]))}" if p["exp"] and p["exp"] - now < 60 * 86400 else ""}</small></div>{st}</li>'
+    if li:
+        body += block(T("Your tailnet"), f'<ul class="conns">{li}</ul>', "l4 scroll follow", T("{} of {} devices online", sum(p['on'] for p in infra.network), len(infra.network)))
+    days, side = [date.today() - timedelta(29 - i) for i in range(30)], ""
+    ds = collections.defaultdict(list)
+    for d in infra.servers.values():
+        for x in d["deploys"]:
+            ds[iso_day(x["start"])].append(x["st"] == "error")
+    vs = [ds.get(d.isoformat(), []) for d in days]
+    if any(vs):
+        side = skyline([len(v) for v in vs], [f"{n.short_date(d)}, {n.plural(len(v), 'deploy', 'deploys')}" + (T(", {} failed", sum(v)) if sum(v) else "") for d, v in zip(days, vs)], f"<b>{sum(map(len, vs))}</b> {T("deploys in 30 days")}")
+    return screen("infra", f'<div class="grid">{body}</div>', headline, ap, side)
+
+
+# ── Code ────────────────────────────────────────────────────────
+SEVERITY = {"CRITICAL": ("crit", T("critical")), "HIGH": ("warn", T("high")), "MODERATE": ("note", T("medium")), "LOW": ("off", T("low"))}
+CI = {"SUCCESS": ("ok", T("passed")), "FAILURE": ("crit", T("failed")), "ERROR": ("crit", T("failed")), "PENDING": ("live", T("running")), "EXPECTED": ("live", T("running"))}
+
+
+def vuln_list(vs, lim=None):
+    joined = collections.OrderedDict()  # one package often has several alerts
+    for v in vs:
+        joined.setdefault((v["g"], v["package"]), []).append(v)
+    out = ""
+    for (g, package), x in list(joined.items())[:lim]:
+        fix = max((y["fix"] or "" for y in x), key=lambda s: [int(i) if i.isdigit() else 0 for i in s.replace("-", ".").split(".")])
+        st = SEVERITY.get(g, ("off", g.lower()))
+        out += (f'<li>{badge(*st, "severity")}<div><strong>{e(package)}</strong><small>{T("fixed in {}", e(fix)) if fix else T("no fix yet")}{T(", {} alerts", len(x)) if len(x) > 1 else ""}</small></div>'
+                f'<div class="oq">{external(x[0]["url"], x[0]["title"])}</div></li>')
+    return f'<ul class="vuln">{out}</ul>'
+
+
+def pr_row(p, r=None):
+    st = badge("crit", T("conflict")) if p["conflict"] else badge(*CI[p["ci"]]) if p["ci"] in CI else badge("off", T("draft")) if p["drafts"] else f'<span class="detail">{T("no CI")}</span>'
+    return [external(p["url"], p["title"]) + f'<small>{T("#{} by {}{}", p["number"], e(p["by"]), f" {T("in {}", e(r["name"]))}" if r else "")}</small>', st, f'<span class="additions">+{n.thousands(p["additions"])}</span> <span class="deletions">−{n.thousands(p["deletions"])}</span>', time_ago(p["start"]), time_ago(p["t"])]
+
+
+def repo_sheet(r):
+    c, a = gh.severe(r)
+    ver = r["ver"]
+    dl = [(T("Description"), e(r["desc"])), (T("Language"), e(r["lang"])), (T("Default branch"), e(r["branch"])), (T("Branches"), str(r["branches"])), (T("Open issues"), str(r["issues"])), (T("Latest release"), external(ver["url"], ver["tagName"]) + f", {n.when(n.epoch(ver['publishedAt']))}" if ver else "")]
+    body = f'<div class="kp"><div><b>{r["n_commits"]}</b><span>{T("commits in 30 days")}</span></div><div><b>{r["n_prs"]}</b><span>{T("Open PRs")}</span></div><div><b>{r["n_vulns"]}</b><span>{T("vulnerabilities")}</span></div></div>'
+    if r["ci_failures"]:
+        body += f"<h3>{T("What failed on the last commit")}</h3><ul class=plain>" + "".join(f'<li>{badge("crit", x["name"])} {external(x["url"], x["detail"] or T("see details"))}</li>' for x in r["ci_failures"]) + "</ul>"
+    body += "<dl>" + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in dl if v) + "</dl>"
+    if r["vulns"]:
+        body += f"<h3>{T("Vulnerabilities")}</h3>{vuln_list(r['vulns'])}"
+    if r["prs"]:
+        body += f"<h3>{T("Open PRs")}</h3>" + table([("PR", ""), (T("Status"), ""), (T("Lines"), "n"), (T("Opened"), "n"), (T("Updated"), "n")], [pr_row(p) for p in r["prs"]])
+    if r["commits"]:
+        body += f"<h3>{T("Latest commits")}</h3>" + table([("Commit", ""), (T("Who"), ""), (T("When"), "n")], [[external(c["url"], c["title"]), e(c["by"]), time_ago(c["t"])] for c in r["commits"][:20]])
+    return sheet_template(f"repo-{r['id']}", r["name"], external(r["url"], f"{r['org']}/{r['name']}"), body, "code")
+
+
+def page_code():
+    rs, at = gh.data.get("repos", []), gh.active_repos()
+    if not rs:
+        return screen("code", "", T("Reading repositories"), e(gh.data.get("error") or T("The first reading takes a few seconds.")))
+    cr, al = sum(gh.severe(r)[0] for r in at), sum(gh.severe(r)[1] for r in at)
+    failing = [r for r in at if r["ci"] in ("FAILURE", "ERROR")]
+    if cr:
+        headline = f"<b>{NUMBERS.get(cr, cr)}</b> {T("{} {}", T('critical vulnerability#2') if cr == 1 else T('critical vulnerabilities#2'), T('open') if cr == 1 else T('open#2'))}"
+    elif failing:
+        headline = f"{T("Broken build in")} <b>{e(failing[0]['name'])}</b>"
+    else:
+        headline = f"{T("Code")} <b>{T("in good shape")}</b>"
+    ap = []
+    if failing and cr:
+        ap.append(T("Build failing in {}.", e(', '.join(r['name'] for r in failing))))
+    if al:
+        ap.append(f"{n.plural(al, T('more is high severity'), T('more are high severity'))}.")
+    con = sum(p["conflict"] for r in rs for p in r["prs"])
+    ap.append(f"{n.plural(sum(r['n_prs'] for r in rs), T('open PR'), T('open PRs'))}" + (T(", {} with conflicts.", con) if con else "."))
+    if gh.data.get("error"):
+        ap.append(e(L(gh.data["error"])) + ".")
+    # commit calendar: one repository per row
+    days = [(date.today() - timedelta(29 - i)) for i in range(30)]
+    li = ""
+    for r in sorted(rs, key=lambda r: -r["n_commits"]):
+        vs = [r["days"].get(d.isoformat(), 0) for d in days]
+        cells = "".join(f'<i style="--v:{0 if not v else min(1, .22 + .78 * (v / 30) ** .5):.2f}" data-d="{n.short_date(d)}, {n.plural(v, "commit", "commits")}"></i>' for d, v in zip(days, vs))
+        li += f'<li><div>{sheet(f"repo-{r["id"]}", r["name"])}</div><div class="month-grid" role="img" aria-label="{T("Commits per day")}">{cells}</div><b>{n.thousands(r["n_commits"])}</b></li>'
+    axis = "".join(f"<span>{n.short_date(d)}</span>" for d in days[::7])
+    body = block(T("Commits in 30 days"), f'<ul class="heat">{li}</ul><div class="axis30"><div>{axis}</div></div>', "l8", T("On each repository's default branch"), f'<span class="scale">{T("less")} <i style="--v:.22"></i><i style="--v:.5"></i><i style="--v:1"></i> {T("more")}</span>')
+    add = collections.Counter(c["by"] for r in rs for c in r["commits"])
+    hs = [0] * 24
+    for r in rs:
+        for c in r["commits"]:
+            hs[datetime.fromtimestamp(c["t"]).hour] += 1
+    tp = max(hs) or 1
+    hr = '<div class="minutes hours">' + "".join(f'<i style="--v:{v / tp:.2f}" data-d="{i}h, {n.plural(v, "commit", "commits")}"></i>' for i, v in enumerate(hs)) + '</div><div class="axis24"><span>0h</span><span>6h</span><span>12h</span><span>18h</span><span>23h</span></div>'
+    body += block(T("Who and when"), bars([(e(k), v, "") for k, v in add.most_common(5)], n.thousands) + f"<h3>{T("By hour of day")}</h3>{hr}", "l4", T("Up to 100 commits per repository, 30 days"))
+    vs = "".join(f'<div><h3>{sheet(f"repo-{r["id"]}", r["name"])}<small>{T("{} in total", r["n_vulns"])}</small></h3>{vuln_list([v for v in r["vulns"] if v["g"] in ("CRITICAL", "HIGH")])}</div>' for r in sorted(rs, key=lambda r: tuple(-x for x in gh.severe(r))) if sum(gh.severe(r)))
+    body += block(T("Serious vulnerabilities"), f'<div class="vulns">{vs}</div>' if vs else empty(T("No critical or high alert open.")), "l12", T("Critical and high, grouped by package. The rest are in each repository's sheet"), ident="vulnerabilities")
+    ls = []
+    for r in sorted(rs, key=lambda r: -(r["last"] or 0)):
+        c, a = gh.severe(r)
+        ls.append([f'{sheet(f"repo-{r["id"]}", r["name"])}<small>{e(r["org"])}</small>', badge(*CI[r["ci"]]) if r["ci"] in CI else f'<span class="detail">{T("no CI")}</span>', str(r["n_prs"] or ""), str(r["issues"] or ""), str(r["branches"]),
+                   (f'<strong>{c + a}</strong> {T("of {}", r["n_vulns"])}' if r["n_vulns"] else f'<span class="detail">{T("none")}</span>'), time_ago(r["last"])])
+    body += block(T("Repositories"), table([(T("Repository"), ""), (T("Last build"), ""), ("PRs", "n"), ("Issues", "n x"), (T("Branches"), "n x"), (T("Serious alerts"), "n"), (T("Last commit"), "n")], ls) + "".join(repo_sheet(r) for r in rs), "l12", T("Organizations only. Click one to open its sheet"))
+    prs = sorted(((p, r) for r in rs for p in r["prs"]), key=lambda x: -x[0]["t"])
+    body += block(T("Open PRs"), table([("PR", ""), (T("Status"), ""), (T("Lines"), "n"), (T("Opened"), "n"), (T("Updated"), "n")], [pr_row(p, r) for p, r in prs]), "l8 scroll", ident="prs")
+    cs = sorted(((c, r) for r in rs for c in r["commits"][:40]), key=lambda x: -x[0]["t"])[:30]
+    body += block(T("Latest commits"), '<ol class="feed">' + "".join(f'<li data-area="code"><time>{n.when(c["t"]).removeprefix(T("today "))}</time><i></i><div><p>{external(c["url"], c["title"])}</p><small>{T("{}, by {}", e(r["name"]), e(c["by"]))}</small></div></li>' for c, r in cs) + "</ol>", "l4 scroll follow")
+    vs = [sum(r["days"].get(d.isoformat(), 0) for r in rs) for d in days]
+    side = skyline(vs, [f"{n.short_date(d)}, {n.plural(v, 'commit', 'commits')}" for d, v in zip(days, vs)], f"<b>{n.thousands(sum(r['n_commits'] for r in rs))}</b> {T("commits in 30 days")}") if any(vs) else ""
+    return screen("code", f'<div class="grid">{body}</div>', headline, " ".join(ap), side)
+
+
+# ── SEO ─────────────────────────────────────────────────────────
+CONNECT = {"google": (T("Google Search Console and Analytics"), T("One Google service account covers both."), "panel connect google path/to/key.json"),
+         "gsc-access": ("Search Console", T("The service account has no access to this site. Add its e-mail in Settings, Users and permissions."), None),
+         "ga4-access": ("Analytics", T("No property for this domain is shared with the service account. Add its e-mail in Admin, Access management."), None),
+         "raptive": ("Raptive", T("Create a token in Account Settings, Raptive Creator API."), "panel connect raptive"), "mcp": (T("Scheduled posts"), T("Create a token in the site's admin area."), "panel connect mcp {id}")}
+SOURCE_NAMES = {"posts": T("Site feed"), "schedule": T("Site schedule"), "gsc": "Search Console", "recent": T("Search Console (partial)"), "ga4": "Analytics", "raptive": "Raptive", "index": T("Indexing"), "audit": T("Site audit")}
+DEVICES = {"MOBILE": T("Phone"), "DESKTOP": T("Computer"), "TABLET": "Tablet", "mobile": T("Phone"), "desktop": T("Computer"), "tablet": "Tablet", "smart tv": "TV", "Mobile": T("Phone"), "Desktop": T("Computer"), "Tablet": "Tablet"}
+TRAFFIC = {"direct": T("Direct"), "google search": "Google", "other": T("Others"), "google discover": "Google Discover", "facebook": "Facebook", "pinterest": "Pinterest", "unknown": T("Unidentified")}
+
+
+def by_window(f):
+    return "".join(f'<div data-se="days={d}">{f(d)}</div>' for d in seo.WINDOWS)
+
+
+def seo_list(ls, vz):
+    """[(name, url or None, number as HTML, detail)]"""
+    if not ls:
+        return empty(vz)
+    return '<ul class="ls">' + "".join(f'<li><span class="name">{external(u, t) if u else e(t)}</span><b>{v}</b><small>{d}</small></li>' for t, u, v, d in ls) + "</ul>"
+
+
+seo_parts = {}  # site -> parts with content, for the search
+
+
+def site_panel(s):
+    f, sid = seo.data.get(s["id"], {}), s["id"]
+    g, a, r, rc, p, ag_, au = (seo.d(sid, k) for k in ("gsc", "ga4", "raptive", "recent", "posts", "schedule", "audit"))
+    v = seo.live.get(sid)
+    base = f"https://{s['domain']}"
+    kp, figs, metrics = "", "", []
+
+    def metric(k, label, vals, fmt, txt, end, inv=False, average=False, weight=None):
+        """An indicator with its value in the three windows and the chart it opens."""
+        def val(d, skip=0):
+            if not average:
+                return seo.total(vals, d, skip)
+            if weight:  # weighted average (CTR and position)
+                q = seo.total(weight, d, skip)
+                end_ = len(vals) - skip * d
+                return sum(x * y for x, y in zip(vals[end_ - d:end_], weight[end_ - d:end_])) / q if q else 0
+        def changed(d):
+            x, y = val(d), val(d, 1)
+            if k != "pos" or not x or not y:
+                return delta(x, y, inv)
+            return f'<span class="delta">{T("{}steady", ic("equal"))}</span>' if abs(x - y) < .05 else f'<span class="delta {"good" if x < y else "bad"}">{ic("up" if x < y else "down")}{T("improved") if x < y else T("got worse")} {n.thousands(abs(x - y), 1)}</span>'
+        vs = "".join(f'<span data-se="days={d}"><b>{txt(val(d))}</b>{changed(d)}</span>' for d in seo.WINDOWS)
+        metrics.append(k)
+        nonlocal kp, figs
+        kp += f'<button type="button" data-v="{k}"><em>{label}</em>{vs}</button>'
+        figs += f'<div data-se="metric={k}">{chart("area", [{"n": label, "c": "var(--c)", "v": vals}], [], fmt, T("{} per day", label), 300, cmp=1, inv=int(inv), days=1, u=end)}</div>'
+    if g:
+        metric("clicks", T("Google clicks"), g["c"], "int", n.thousands, g["end"])
+        metric("impr", T("Impressions"), g["i"], "int", n.compact, g["end"])
+        metric("ctr", "CTR", [round(100 * c / i, 2) if i else 0 for c, i in zip(g["c"], g["i"])], "pct", lambda x: f"{n.thousands(x, 1)}%", g["end"], average=True, weight=g["i"])
+        metric("pos", T("Average position"), g["p"], "pos", lambda x: n.thousands(x, 1), g["end"], inv=True, average=True, weight=g["i"])
+    if a:
+        metric("org", T("Organic visits"), a["org"], "int", n.thousands, a["end"])
+        metric("tot", T("Visits, all"), a["tot"], "int", n.thousands, a["end"])
+    if r:
+        metric("recurrence", T("Revenue"), r["g"], "usd", n.usd, r["end"])
+        metric("rpm", T("Page RPM"), [round(1000 * x / y, 2) if y else 0 for x, y in zip(r["g"], r["pv"])], "usd", n.usd, r["end"], average=True, weight=r["pv"])
+    body, P = "", collections.OrderedDict((k, "") for k in ("search", "publishing", "revenue", "audience", "health"))
+    if kp:
+        body += f'<section class="b l12 chart-box"><div class="kpis" data-op="metric" role="group" aria-label="{T("Chart metric")}">{kp}</div>{figs}<p class="detail note-lg">{T("Solid line: selected period. Dashed: the previous period of the same length.")}</p></section>'
+    by_hour = bool(a and a.get("hours") and sum(x for t, x in a["hours"] if t >= n.midnight() - 86400) >= 20)
+    if v:
+        tp = max(v["min"]) or 1
+        ms = "".join(f'<i style="--v:{x / tp:.2f}" data-d="{T("{} min ago, {}", 29 - i, n.plural(x, T("person"), T("people")))}"></i>' for i, x in enumerate(v["min"]))
+        pg = seo_list([(t.split(" - ")[0].split(" | ")[0] or T("no title"), None, str(q), "") for t, q in v["pgs"][:7]], T("Nobody on the site right now."))
+        body += block(T("Live"), f'<div class="giant"><b data-rt="{e(sid)}">{v["n"]}</b><span>{T("{} in the last half hour", T("person") if v["n"] == 1 else T("people"))}</span></div><div class="minutes" data-rtm="{e(sid)}" role="img" aria-label="{T("Visitors per minute")}">{ms}</div>{pg}', "l4 full" if by_hour else "l12 full wide")
+    if by_hour:
+        z = n.midnight()
+        hh = {t: x for t, x in a["hours"]}
+        today_, yesterday = [hh.get(int(z) + 3600 * i) for i in range(24)], [hh.get(int(z) - 86400 + 3600 * i, 0) for i in range(24)]
+        last = max((i for i, x in enumerate(today_) if x is not None), default=-1)
+        # the last two hours of Analytics are still being processed
+        val = today_[:max(0, last - 1)]
+        cmp_ = f"{delta(sum(x or 0 for x in val), sum(yesterday[:len(val)]), label=T(' vs yesterday at this time'))}" if len(val) > 2 else ""
+        sr = [{"n": T("Today"), "c": "var(--c)", "v": today_}, {"n": T("Yesterday"), "c": "var(--text3)", "v": yesterday, "tr": 1}]
+        body += block(T("Visitors today, hour by hour"), f'<p class="line">{cmp_}</p>{legend(sr)}{chart("area", sr, [f"{i}h" for i in range(24)], "int", T("Visitors per hour"), 430)}', "l8", T("Analytics takes a few hours to settle the latest numbers"))
+    # what works and what does not
+    if g:
+        F = lambda d: g["f"][str(d)]
+        nm = lambda x: url_path(x)
+        mv = lambda x, s_: (f'<span class="{"good" if s_ > 0 else "bad"}">{"+" if s_ > 0 else "−"}{n.thousands(abs(x[0]))}</span>')
+        page = lambda ch, sg: by_window(lambda d: seo_list([(nm(x[3]), x[3], mv(x, sg), T("{} to {} clicks, position {}", n.thousands(x[2]), n.thousands(x[1]), n.thousands(x[4], 1)) if x[4] else T("{} to {} clicks", n.thousands(x[2]), n.thousands(x[1]))) for x in F(d)[ch][:8]], T("Nothing relevant in this period.")))
+        bus = lambda ch, sg: by_window(lambda d: seo_list([(x[3], None, mv(x, sg), T("{} to {} clicks", n.thousands(x[2]), n.thousands(x[1])) + (T(", position {}", n.thousands(x[4], 1)) if x[4] else T(", gone from the results"))) for x in F(d)[ch][:8]], T("Nothing relevant in this period.")))
+        two = lambda p_, b_: f'<div data-se="by=page">{p_}</div><div data-se="by=query">{b_}</div>'
+        op = choices("by", [("page", T("Pages")), ("query", T("Searches"))], T("View by"))
+        P["search"] += block(T("Working"), two(page("up", 1), bus("queries_up", 1)), "l6 good", T("What gained the most clicks"), op)
+        P["search"] += block(T("Not working"), two(page("down", -1), bus("queries_down", -1)), "l6 poor", T("What lost the most clicks"), op)
+        P["search"] += block(T("Almost at the top"), by_window(lambda d: seo_list([(x[0], None, T("#{}", n.thousands(x[3], 1)), T("{} impressions, {}", n.thousands(x[1]), n.plural(x[2], T('click'), T('clicks')))) for x in F(d)["near"][:8]], T("No search between positions 4 and 20."))), "l6", T("Searches between positions 4 and 20 with the most demand"))
+        P["search"] += block(T("Seen but not clicked"), by_window(lambda d: seo_list([(nm(x[0]), x[0], f"{n.thousands(x[2], 2 if x[2] < .1 else 1)}%", T("position {}, {} impressions; about {} clicks below normal", n.thousands(x[3], 1), n.thousands(x[1]), n.thousands(x[4]))) for x in F(d)["weak"][:8]], T("No page with a CTR far below expected."))), "l6", T("CTR under half of what is common for the position. Start with the title and description"))
+    # publishing
+    if p:
+        z, nh = n.midnight(), 0
+        dd = p["days"]
+        calendar = ""
+        if dd:
+            tp = max(dd) or 1
+            calendar = ('<div class="minutes months">' + "".join(f'<i style="--v:{x / tp:.2f}" class="{"is-today" if i == 27 else ""}" data-d="{n.short_date(date.today() - timedelta(27 - i))}, {n.plural(x, "post", "posts")}"></i>' for i, x in enumerate(dd)) + "</div>"
+                   + f'<div class="axis24"><span>{n.short_date(date.today() - timedelta(27))}</span><span>{T("today")}</span></div>' + (f'<p class="detail">{T("Reading the history: {} pages to go.", p["remaining"])}</p>' if p.get("remaining") else ""))
+        hj = [x for x in p["posts"] if x["t"] >= z]
+        en = [x for x in (ag_ or {}).get("scheduled", []) if x["loc"].startswith("en")]
+        head_html = f'<div class="kp"><div><b>{len(hj)}</b><span>{T("{} today", "post" if len(hj) == 1 else "posts")}</span></div><div><b>{len(p["translated"])}</b><span>{T("translations today")}</span></div>' + (f'<div><b>{len(en)}</b><span>{T("scheduled#2")}</span></div>' if ag_ else "") + (f'<div><b>{sum(dd)}</b><span>{T("in 28 days")}</span></div>' if dd else "") + "</div>"
+        ls = []
+        for x in [x for x in p["posts"] if x["t"] > time.time() - 7 * 86400][:30]:
+            i, k = seo.inspected.get(x["url"]), ((rc or {}).get("page") or {}).get(x["url"])
+            ls.append([external(x["url"], x["title"]), n.when(x["t"]), badge("ok", T("indexed")) if i and i["ok"] else badge("warn", i["st"] or T("not on Google")) if i else f'<span class="detail">{T("to be checked")}</span>', n.thousands(k[0]) if k else "", n.thousands(k[1]) if k else "", n.thousands(k[2], 1) if k else ""])
+        P["publishing"] += block(T("Publishing"), f'{head_html}{calendar}{table([(T("Post, last 7 days"), ""), (T("Published"), "n"), (T("On Google"), ""), (T("Clicks"), "n"), (T("Impressions"), "n"), (T("Position"), "n")], ls)}', "l8 scroll", ident=f"publishing-{sid}")
+        lin = "".join(f'<li><time>{n.when(x["t"])}</time><div><strong>{e(x["title"])}</strong>{f"<small>{e(L(seo.LANGUAGES.get(x["loc"], x["loc"])))}</small>" if not x["loc"].startswith("en") else ""}</div></li>' for x in (ag_ or {}).get("scheduled", []))
+        ras = "".join(f'<li><strong>{e(x["title"])}</strong><small>{T("{}, edited {}", e(L(seo.LANGUAGES.get(x["loc"], x["loc"]))), time_ago(x["t"]))}</small></li>' for x in (ag_ or {}).get("drafts", [])[:12])
+        if ag_:
+            P["publishing"] += block(T("Scheduled"), (f'<ol class="schedule">{lin}</ol>' if lin else empty(T("Nothing in the publishing queue."))) + (f'<h3>{T("Drafts with no date")}</h3><ul class="plain">{ras}</ul>' if ras else ""), "l4 scroll follow")
+    # revenue
+    if r:
+        R = lambda d: r["f"][str(d)]
+        q = lambda ch, translated=lambda x: x: by_window(lambda d: bars([(e(translated(x[0])), x[1], f"RPM {n.usd(x[2])}" if x[2] else "") for x in R(d).get(ch, [])], n.usd))
+        P["revenue"] += block(T("Revenue by source"), q("traffic", lambda x: TRAFFIC.get(x.lower(), x)), "l4 gold", T("Where the paying traffic came from"), ident=f"revenue-{sid}")
+        P["revenue"] += block(T("By country"), q("country", country), "l4 gold")
+        P["revenue"] += block(T("By device and ad"), q("devices", lambda x: DEVICES.get(x, x)) + f"<h3>{T("Ad formats")}</h3>" + q("ad_units"), "l4 gold")
+        P["revenue"] += block(T("Top earning pages"), by_window(lambda d: seo_list([(url_path(x[0]), base + x[0] if x[0].startswith("/") else x[0], n.usd(x[1]), T("RPM {}, {} views", n.usd(x[2]), n.thousands(x[3]))) for x in R(d).get("pgs", [])], T("No revenue in this period."))), "l8 gold")
+        P["revenue"] += block(T("By topic"), q("cat"), "l4 gold")
+    # audience
+    if a:
+        A = lambda d: a["f"][str(d)]
+        pair = lambda ch, translated=lambda x: x: by_window(lambda d: bars([(e(translated(x[0])), x[1], delta(x[1], x[2])) for x in A(d)[ch]], n.thousands, T("No visits in this period.")))
+        P["audience"] += block(T("Where visits come from"), pair("channels", L), "l4")
+        P["audience"] += block(T("AI assistants"), pair("ai") + f'<p class="detail">{T("Visits that arrived through links in AI answers.")}</p>', "l4")
+        eng = lambda x: "" if len(x) < 4 else " · " + (badge("warn", T("{}% engaged", x[3])) if x[3] < 10 and x[1] >= 100 else T("{}% engaged", x[3]))
+        P["audience"] += block(T("Countries"), by_window(lambda d: bars([(e(country(x[0])), x[1], delta(x[1], x[2]) + eng(x)) for x in A(d)["country"]], n.thousands, T("No visits in this period."))), "l4", T("Under 10% engaged visits usually means bots"))
+
+        def overview(d):
+            at, an = (A(d)["totals"].get(k) or [0] * 5 for k in ("at", "an"))
+            ls = ((T("People"), n.thousands(at[1]), delta(at[1], an[1])), (T("Engagement"), f"{100 * at[2]:.0f}%", delta(at[2], an[2])), (T("Time per visit"), f"{at[3]:.0f} s", delta(at[3], an[3])), (T("Pages per visit"), n.thousands(at[4] / at[0], 2) if at[0] else "0", delta(at[4] / at[0] if at[0] else 0, an[4] / an[0] if an[0] else 0)))
+            return '<div class="kp">' + "".join(f"<div><b>{x}</b><span>{t} {dl}</span></div>" for t, x, dl in ls) + "</div>"
+        P["audience"] += block(T("How the audience behaves"), by_window(overview) + f"<h3>{T("Most viewed pages")}</h3>" + by_window(lambda d: seo_list([(url_path(x[0]), base + x[0], n.thousands(x[1]), T("{} {} s reading", delta(x[1], x[2]), x[3])) for x in A(d)["pgs"][:8]], T("No visits."))), "l8")
+        P["audience"] += block(T("Devices"), pair("devices", lambda x: DEVICES.get(x, x)), "l4")
+    if g:
+        F = lambda d: g["f"][str(d)]
+        if len(F(90)["by_language"]) > 1:
+            P["search"] += block(T("Search languages"), by_window(lambda d: bars([(e(L(seo.LANGUAGES.get(x[0], x[0]))), x[1], delta(x[1], x[2])) for x in F(d)["by_language"]], n.thousands)), "l4", T("Google clicks by site version"))
+        P["search"] += block(T("Search countries"), by_window(lambda d: bars([(e(country(x[0])), x[1], f"{delta(x[1], x[2])} {n.compact(x[3])} impr.") for x in F(d)["country"]], n.thousands)), "l4", T("Google clicks#2"))
+        P["search"] += block(T("Search devices"), by_window(lambda d: bars([(e(DEVICES.get(x[0], x[0])), x[1], f"{delta(x[1], x[2])} {n.compact(x[3])} impr.") for x in F(d)["devices"]], n.thousands)), "l4", T("Google clicks#2"))
+    # health
+    sa = langs = ""
+    for m in (rc or {}).get("sitemaps", []):
+        sa += f'<li>{badge("crit" if m["errors"] else "warn" if m["notices"] else "ok", T("{} URLs in the sitemap", n.thousands(m["urls"])))}<small>{e(m["url"].split("/")[-1])}, {T("{} errors", m["errors"]) if m["errors"] else T("{} warnings", m["notices"]) if m["notices"] else T("no errors")}{T(", read by Google {}", time_ago(m["read_at"])) if m["read_at"] else ""}</small></li>'
+    if p:
+        rec = [x for x in p["posts"] if time.time() - 7 * 86400 < x["t"] < time.time() - 1200 and x["url"] in seo.inspected]
+        ok = sum(seo.inspected[x["url"]]["ok"] for x in rec)
+        if rec:
+            sa += f'<li>{badge("ok" if ok == len(rec) else "warn", T("{} of {} posts this week indexed", ok, len(rec)))}<small>{T("checked directly in Search Console")}</small></li>'
+    if au:
+        for t, q_, ex in au["problems"]:
+            sa += f'<li>{badge("warn", f"{n.thousands(q_)}: {L(t).lower()}")}<small>{e("; ".join(ex[:3]))}</small></li>'
+        langs = table([(T("Language#2"), ""), (T("Published#2"), "n"), (T("Not indexed"), "n")], [[e(L(seo.LANGUAGES.get(k, k))), n.thousands(q_), str(no or "")] for k, q_, no in au["loc"]])
+    t1, robot = seo.total(a["tot"], 28) if a else 0, (a["f"]["28"].get("robots") if a else None) or [0, 0, []]
+    rob_p = 100 * robot[0] / t1 if t1 else 0
+    if rob_p >= 5:
+        ps = [country(x) for x in robot[2]]
+        sa += (f'<li>{badge("warn", T("{:.0f}% of visits look like bots", rob_p))}<small>{T("{} in 28 days, from {}, with under 10% engagement.", n.thousands(robot[0]), e(", ".join(ps[:-1]) + " " + T("and") + " " + ps[-1] if len(ps) > 1 else ps[0]))} '
+               f'{T("Without them, {} visits {}", n.thousands(t1 - robot[0]), delta(t1 - robot[0], seo.total(a["tot"], 28, 1) - robot[1]))}</small></li>')
+    st = next((x for u, x in infra.sites.items() if seo.domain(u) == s["domain"]), None)
+    if st and st.get("page"):
+        sa += f'<li>{badge("crit", T("home page set to noindex")) if st["page"].get("noindex") else badge("ok", T("home page open to Google"))}<small>{T("{}HTML is {} KB", f"{T("responds in {},", response_text(st))} " if response_text(st) else "", n.thousands(st["page"].get("kb") or 0))}</small></li>'
+    missing_list, notices = [], ""
+    for name, x in f.items():
+        k = x.get("missing")
+        if k in CONNECT and k not in missing_list and not (s.get("auto") and k == "raptive"):
+            missing_list.append(k)
+        if x.get("error"):
+            notices += f'<li>{badge("warn", f"{SOURCE_NAMES[name]}: {L(x["error"])}")}<small>{T("showing the reading from ") + time_ago(x["ok"]) if x.get("ok") else T("no reading yet")}</small></li>'
+    for k in missing_list:
+        t, detail, cmd = CONNECT[k]
+        notices += f'<li>{badge("off", T("{}: not connected yet", t))}<small>{detail}{f" <code>{e(cmd.format(id=sid))}</code>" if cmd else ""}</small></li>'
+    if sa or notices:
+        P["health"] += block(T("Technical health"), f'<ul class="health">{sa}{notices}</ul>', "l8") + (block(T("By language"), langs, "l4", T("Posts on the site, according to its own audit")) if langs else "")
+    notice = sa.count('class="badge warn') + sa.count('class="badge crit') + notices.count('class="badge warn')
+    label = {"search": (T("Search"), T("what works and what does not")), "publishing": (T("Publishing"), T("{} today, {}", n.plural(len(hj), 'post', 'posts'), n.plural(len(en), T('scheduled'), T('scheduled#2'))) if p else ""),
+           "revenue": (T("Revenue"), T("{} in 28 days", n.usd(seo.total(r['g'], 28))) if r else ""), "audience": (T("Audience"), T("{} visits", n.compact(t1)) + (T(", {:.0f}% look like bots", rob_p) if rob_p >= 5 else T(" in 28 days")) if a else ""),
+           "health": (T("Technical health"), n.plural(notice, T("point to check"), T("points to check")) if notice else T("all good"))}
+    seo_parts[sid] = [(k, label[k][0]) for k, x in P.items() if x]
+    tabs = "".join(f'<button type="button" data-v="{k}"><em>{label[k][0]}</em><span>{label[k][1]}</span></button>' for k, x in P.items() if x)
+    return (f'<div class="grid">{body}{f"<div class=parts data-op=part role=group aria-label='{T("Sections")}'>{tabs}</div>" if tabs else ""}</div>'
+            + "".join(f'<div class="grid" data-se="part={k}">{x}</div>' for k, x in P.items() if x))
+
+
+def page_seo():
+    ss = seo.sites()
+    if not ss:
+        return screen("seo", "", T("No site connected"), f"{T("Add one with")} <code>panel seo example.com Name</code>.")
+    fr, cont, hz = "", "", ""
+    for s in ss:
+        g, a = seo.d(s["id"], "gsc"), seo.d(s["id"], "ga4")
+        for d in seo.WINDOWS:
+            v, source = (g["c"], T("from search")) if g else (a["org"], T("organic")) if a else (None, "")
+            t, ap = e(s["name"]), ""
+            if v:
+                x, y = seo.total(v, d), seo.total(v, d, 1)
+                p = 100 * (x - y) / y if y else 0
+                q = T("Search clicks") if g else T("Organic visits")
+                t = f"{q} <b>{T("steady")}</b>" if abs(p) < 1 or not y else f"{q} {T('rose') if p > 0 else T('fell')} <b>{abs(p):.0f}%</b>"
+                ap = T("{}: {} in {} days, against {} in the previous {}.", e(s['name']), n.thousands(x), d, n.thousands(y), d)
+                if g:
+                    m = lambda pl: (lambda i, f_: sum(z * w for z, w in zip(g["p"][f_ - d:f_], g["i"][f_ - d:f_])) / i if i else 0)(seo.total(g["i"], d, pl), len(g["p"]) - pl * d)
+                    p1, p0 = m(0), m(1)
+                    if abs(p1 - p0) >= .2 and p0:
+                        ap += f" {T("The average position {} from {} to {}.", T('improved') if p1 < p0 else T('got worse'), n.thousands(p0, 1), n.thousands(p1, 1))}"
+            fr += f'<div data-se="site={s["id"]}"><div data-se="days={d}"><h1>{pill(t)}</h1><p>{ap}</p></div></div>'
+        cont += f'<div data-zone data-se="site={s["id"]}">{site_panel(s)}</div>'
+        if g and sum(g["c"][-90:]):
+            vs, f1 = g["c"][-90:], date.fromisoformat(g["end"])
+            hz += f'<div data-se="site={s["id"]}">{skyline(vs, [f"{n.short_date(f1 - timedelta(len(vs) - 1 - i))}, {n.plural(v, T("click"), T("clicks"))}" for i, v in enumerate(vs)], f"<b>{n.compact(sum(vs))}</b> {T("clicks in 90 days")}")}</div>'
+    side = choices("site", [(s["id"], s["name"]) for s in ss], "Site") + choices("days", [(str(d), T("{} days", d)) for d in seo.WINDOWS], T("Period"), "28")
+    return f'<div class="screen" data-area="seo"><header class="hero"><div class="speech">{fr}</div>{f"<div class=side>{hz}</div>" if hz else ""}</header><div class="cmd">{side}</div>{cont}</div>'
+
+
+PAGES = {"today": today, "ai": page_ai, "agents": page_agents, "infra": page_infra, "code": page_code, "seo": page_seo}

@@ -1,0 +1,4 @@
+# Glance version and sha256 of the official packages (github.com/glanceapp/glance/releases)
+VERSION=v0.8.8
+SHA_amd64=396b1ee30337afd5cac8d2e744dd449674d9691156536363096c1b92d96b291b
+SHA_arm64=3aee9fee61b9c5ce9a2b68f415db0806a5e0096e335d0bb4f1fee064932d2124

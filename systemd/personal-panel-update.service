@@ -1,0 +1,9 @@
+[Unit]
+Description=Personal Panel: fetches main from GitHub and applies it when there is a new version
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/share/personal-panel/scripts/update.sh
+TimeoutStartSec=300
+SyslogLevel=notice
+LogLevelMax=notice

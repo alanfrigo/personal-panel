@@ -1,0 +1,12 @@
+[Unit]
+Description=Personal Panel: collector (AI quotas, agents, sites, Dokploy, code, SEO, machine)
+
+[Service]
+Environment=PANEL_PORT=8091
+ExecStart=/usr/bin/python3 -I %h/.local/share/personal-panel/collector/panel.py serve
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

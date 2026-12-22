@@ -1,0 +1,92 @@
+# Architecture
+
+```
+browser ──> tailscale serve :8443 ──> Glance 127.0.0.1:8090 ──> collector 127.0.0.1:8091
+                                        │  serves web/ at /assets
+                                        └─ web/data/ : rendered pages and live values, written by the collector
+```
+
+The **collector** (Python, standard library plus `cryptography`) gathers the data in the background and keeps the six pages ready as HTML. **Glance** is the frame: menu, routes and files. The **browser** reads `live.json` every 5 s and, when the page changes, swaps only what changed.
+
+## Folders
+
+| Folder | What is there |
+|---|---|
+| `collector/` | the program; `panel.py` is both the service and the `panel` command |
+| `locales/` | translations of the interface |
+| `web/` | CSS, JavaScript, fonts and icons |
+| `config/` | Glance pages, pinned Glance version and the example configuration |
+| `systemd/` | user services and the update timer |
+| `scripts/` | see below |
+
+| Script | What it does |
+|---|---|
+| `rehearse.sh` | tests this copy with your data, without touching the live dashboard |
+| `apply.sh` | puts the installed version live |
+| `update.sh` | does both when `main` moves |
+| `demo.sh` | the whole dashboard with made-up data |
+| `check.py` | syntax and translations; also runs on GitHub |
+| `privacy.py` | looks for your personal data in the files and in the git history |
+| `screenshots.cjs` | retakes the images in the README from the demo |
+
+## Modules and sources
+
+| Module | What it collects | From where | Every |
+|---|---|---|---|
+| `ai.py` | quotas per account | each service's usage API, with the existing login | 3 min |
+| | tokens by tool, project and model | logs in `~/.claude`, `~/.omp`, `~/.codex`, `~/.hermes` | 30 s |
+| | 9router | `~/.9router/db/data.sqlite` | 30 s |
+| `agents.py` | open sessions | processes and files of each agent | 10 s |
+| | Orca queue, bots and automations | `~/.orca` | 30 s |
+| | installed versions | `--version` and the npm registry | 6 h |
+| `infra.py` | sites | one full visit to each | 1 min |
+| | domain expiry | RDAP, from the official registry in IANA's list | 6 h |
+| | Dokploy | the server's API | 1 min, slow parts from 3 min to 1 h |
+| | tailnet, processes | `tailscale status`, `/proc` | 1 min, 30 s |
+| | CPU, memory, network | `/proc` | 5 s |
+| `github.py` | repositories of organizations | GitHub's GraphQL, through `gh` | 5 min |
+| `seo.py` | Search Console, Analytics, Raptive, feed, MCP | official APIs and the site itself | each source at its own pace (`SOURCES`) |
+| | visitors now | Analytics in real time | 1 min |
+
+`core.py` has what is shared (paths, HTTP, dates, numbers). `ui.py` has the visual blocks. `pages.py` builds the pages and the list of what needs you on Today. `i18n.py` picks the language.
+
+## Project rules
+
+- **Read-only.** No collector writes to an external service or to the files of other programs. Other programs' SQLite is opened with `mode=ro`.
+- **Local and tailnet only.** The services listen on `127.0.0.1`. Do not use `tailscale funnel`.
+- **No secrets on the page or in the log.** In Dokploy, do not use routes that return environment variables (`application.one`, `compose.one`).
+- **A failing source does not take the page down:** the last reading stays, with a notice.
+- **AI quotas without insisting.** Restarting does not repeat recent queries. If a service asks to wait, the dashboard waits 5 to 30 min, and only says so when the last reading is more than half an hour old.
+- **Missing is not an error.** A program that is not on the machine does not show up.
+
+## Languages
+
+The English text is the key. In Python, `T("Runs out {}", when)` looks it up in `locales/<language>.json`; in `web/panel.js`, `T('Go to…')` looks it up in the `PT` table at the top. Two uses of one English word that need different translations get a suffix that is never shown: `T("open#2")`.
+
+Collectors always store English, so switching languages does not depend on collecting again. `L(value)` translates a stored value when the page is drawn.
+
+To add a language:
+
+1. copy `locales/pt-BR.json` to `locales/<code>.json` and translate the values, keeping every `{}`;
+2. add its table to `web/panel.js`, next to `PT`;
+3. review the date and number formats in `collector/core.py` and `web/panel.js`, where only `en` is told apart from `pt-BR` today;
+4. run `scripts/check.py` and `scripts/demo.sh <code>`.
+
+## Changing a page
+
+```bash
+gh repo fork alanfrigo/personal-panel --clone && cd personal-panel
+scripts/rehearse.sh --keep    # opens this copy at http://127.0.0.1:8290, with your data
+scripts/rehearse.sh           # full test, the same one automatic updates run
+git commit -am "…" && git push
+```
+
+The rehearsal uses the Glance, configuration and keys already installed on the machine, and a copy of the history.
+
+**New block on a page:** collect it in a module, keep it in a module variable under `n.lock`, schedule it in `serve()` in `panel.py` and draw it in `pages.py` with `block(...)`.
+
+**New item on Today:** add an `add(severity, area, title, link, detail)` in `pending()`; severity 0 is urgent and 1 is a warning.
+
+**New Glance version:** change `VERSION` and both sha256 in `config/glance.version`. The values are on the release page on GitHub.
+
+The Mona Sans fonts are under the SIL OFL 1.1 license (`web/mona-LICENSE.txt`).

@@ -1,0 +1,320 @@
+#!/usr/bin/env -S python3 -I
+"""Fills the collectors with made-up data and serves the pages. Every name, address and number here is fictional. Started by demo.sh."""
+import math
+import os
+import random
+import sys
+import time
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+R = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(R / "collector"))
+(Path(os.environ["PANEL_CONFIG"]) / "config.toml").write_text("""
+[[sites]]
+name = "Trail Notes"
+url = "https://trailnotes.example"
+[[sites]]
+name = "Copper Kettle"
+url = "https://copperkettle.example"
+[[sites]]
+name = "Copper Kettle API"
+url = "https://api.copperkettle.example"
+[[sites]]
+name = "Atlas Docs"
+url = "https://docs.atlas.example"
+[[sites]]
+name = "Lumen Studio"
+url = "https://lumen.example"
+[[seo]]
+id = "trailnotes"
+name = "Trail Notes"
+domain = "trailnotes.example"
+mcp = "https://trailnotes.example/api/mcp"
+[[seo]]
+id = "copperkettle"
+name = "Copper Kettle"
+domain = "copperkettle.example"
+""")
+import panel  # noqa: E402
+from panel import agents, ai, github, infra, n, pages, seo  # noqa: E402
+
+pages.socket.gethostname = lambda: "workstation"  # not even the name of this machine shows up
+
+rnd = random.Random(11)
+NOW = time.time()
+HOUR, DAY = 3600, 86400
+today = date.today()
+iso = lambda back: (today - timedelta(back)).isoformat()
+hexid = lambda k=12: "".join(rnd.choice("0123456789abcdef") for _ in range(k))
+
+
+def wave(t, low=.12):
+    """How busy a moment of the day is: quiet at night, peaks mid-morning and mid-afternoon."""
+    h = datetime.fromtimestamp(t).hour + datetime.fromtimestamp(t).minute / 60
+    return low + math.exp(-((h - 10.5) / 2.6) ** 2) + .9 * math.exp(-((h - 16) / 3.2) ** 2)
+
+
+# ── AI ──────────────────────────────────────────────────────────
+WEEK = 7 * DAY
+
+
+def account(prov, name, plan, windows):
+    k = f"{prov}:{name}"
+    js = []
+    for label, used, left, dur in windows:
+        js.append({"r": label, "p": used, "z": NOW + left, "d": dur})
+        t0, pts = NOW + left - dur, []
+        for i in range(25):
+            f = i / 24
+            pts.append([int(t0 + f * (dur - left)), round(used * (f ** 1.25 + .03 * math.sin(f * 21) * f * (1 - f) * 4), 1)])
+        ai.hist.setdefault(k, {})[label] = pts
+    ai.accounts[k] = {"prov": prov, "name": name, "plan": plan, "js": js, "t": NOW - 40, "error": None, "sources": ["this machine's login"] if name == "Work" else ["9router"]}
+
+
+account("claude", "Work", "max", [("5 hours", 38, 2.6 * HOUR, 5 * HOUR), ("Week", 71, 2.9 * DAY, WEEK)])
+account("claude", "Studio", "team", [("5 hours", 12, 4.1 * HOUR, 5 * HOUR), ("Week", 24, 3.8 * DAY, WEEK)])
+account("codex", "Work", "pro", [("5 hours", 9, 3.2 * HOUR, 5 * HOUR), ("Week", 46, 3.3 * DAY, WEEK)])
+account("codex", "Lab", "plus", [("Week", 93, 1.6 * DAY, WEEK)])
+account("antigravity", "Personal", None, [("5 hours", 0, 5 * HOUR, 5 * HOUR), ("Week", 17, 5.2 * DAY, WEEK)])
+
+MODELS = {"Claude Code": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], "Codex": ["gpt-6.3-astra", "gpt-6-luna"], "OMP": ["gemini-3.5-pro"]}
+WEIGHT = {"Claude Code": 1, "Codex": .5, "OMP": .14}
+PROJECTS = ["trail-notes", "copper-kettle", "atlas-docs", "lumen-site", "infra"]
+block = int(NOW // 900)
+for tool, w in WEIGHT.items():
+    u = ai.usage.setdefault(tool, {})
+    for b in range(block - 96 * 30, block + 1):
+        a = wave(b * 900) * (.45 if datetime.fromtimestamp(b * 900).weekday() > 4 else 1) * w
+        if rnd.random() < a * .8:
+            calls = max(1, int(rnd.gammavariate(2, 9) * a))
+            u[b] = [calls, calls * rnd.randint(28000, 61000), calls * rnd.randint(300, 900), calls * rnd.randint(20000, 40000)]
+    for back in range(30):
+        tk = sum(v[1] for b, v in u.items() if date.fromtimestamp(b * 900) == today - timedelta(back))
+        for names, store, extra in ((PROJECTS, ai.projects, 0), (MODELS[tool], ai.log_models, 1)):
+            parts = [rnd.random() / (i + 1) for i in range(len(names))]
+            for p, name in zip(parts, names):
+                t = int(tk * p / sum(parts))
+                if t:
+                    store.setdefault((tool, name), {})[iso(back)] = [t // 45000 + 1, t, t // 70, *([t * 7 // 10] if extra else [])]
+
+TITLES = ["Speed up the image pipeline", "Fix checkout totals with coupons", "Write the migration for product variants", "Review the caching headers", "Add trail difficulty filters", "Investigate slow search queries",
+          "Upgrade Next.js and React", "Draft the release notes", "Refactor the payment webhook", "Make the map work offline", "Split the monolith router", "Tidy up the design tokens", "Find the memory leak in the worker", "Add e2e tests for sign-up"]
+for i in range(36):
+    tool = rnd.choices(list(WEIGHT), [6, 3, 1])[0]
+    end = NOW - 60 - i * rnd.randint(1500, 5200)
+    dur = rnd.randint(900, 9000)
+    b = {k: rnd.randint(200_000, 2_400_000) for k in range(int((end - dur) // 900), int(end // 900) + 1)}
+    tk = sum(b.values())
+    m = MODELS[tool][0]
+    ai.sessions.append({"tool": tool, "id": hexid(32), "title": TITLES[i % len(TITLES)], "where": PROJECTS[i % len(PROJECTS)], "start": end - dur, "end": end, "n": tk // 45000, "tk": tk, "out": tk // 70,
+                        "subs": rnd.choice([0, 0, 0, 2, 5]), "m": m, "b": b, "ms": {m: [tk // 45000, tk, tk // 70, tk * 7 // 10]}})
+
+hours = [{"h": int(NOW // HOUR) - i, "p": p, "n": int(40 * wave(NOW - i * HOUR) * w * rnd.uniform(.5, 1.5)), "tk": rnd.randint(300_000, 4_000_000), "usd": round(rnd.uniform(.4, 6), 2)} for i in range(48) for p, w in (("claude", 1), ("codex", .5))]
+models = [{"m": m, "p": p, "n": q, "tk": q * 41_000, "o": q * 620, "c": q * 30_000, "usd": round(q * usd, 2), "t": datetime.fromtimestamp(NOW - s, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+          for m, p, q, usd, s in (("claude-opus-5-6", "claude", 412, .19, 40), ("gpt-6.3-astra", "codex", 236, .12, 300), ("claude-sonnet-5-6", "claude", 188, .06, 900), ("gemini-3.5-pro", "antigravity", 41, .05, 5200))]
+conn = lambda p, name, q, error=None, st="active": {"p": p, "name": name, "kind": "oauth", "active": True, "st": st, "error": error, "te": NOW - 700 if error else None, "n": q, "tk": q * 41_000, "t": NOW - rnd.randint(20, 5000) if q else None}
+conns = [conn("claude", "Work", 388), conn("claude", "Studio", 212), conn("codex", "Work", 236), conn("codex", "Lab", 0, "[429]: usage limit reached", "unavailable"), conn("antigravity", "Personal", 41)]
+ai.router.update(ok=True, ms=21, n=sum(m["n"] for m in models), tk=sum(m["tk"] for m in models), usd=round(sum(m["usd"] for m in models), 2), last=NOW - 40, hours=hours,
+                 days=[{"d": iso(i), "n": rnd.randint(500, 1100), "tk": rnd.randint(20, 60) * 1_000_000, "usd": round(rnd.uniform(40, 130), 2)} for i in range(14)],
+                 models={"today": models, "7d": [{**m, "n": m["n"] * 6, "tk": m["tk"] * 6, "o": m["o"] * 6, "c": m["c"] * 6, "usd": round(m["usd"] * 6, 2)} for m in models]},
+                 clients=[{"k": "editor", "n": 610, "tk": 24_000_000, "t": models[0]["t"]}, {"k": "nightly-jobs", "n": 267, "tk": 9_000_000, "t": models[2]["t"]}], conns=conns,
+                 lat={"claude-opus-5-6": {"ttft": 2480, "p95": 9100, "n": 412}, "gpt-6.3-astra": {"ttft": 1910, "p95": 7400, "n": 236}, "claude-sonnet-5-6": {"ttft": 1130, "p95": 4200, "n": 188}, "gemini-3.5-pro": {"ttft": 1640, "p95": 6900, "n": 41}},
+                 failures=[c for c in conns if c["error"]])
+
+# ── agents ──────────────────────────────────────────────────────
+T = panel.T
+BOTS = ["Release Manager", "Content Editor", "Night Watch", "Bug Triage"]
+live = [("Speed up the image pipeline", "trail-notes", True, 25, "claude-opus-5-6"), ("Fix checkout totals with coupons", "copper-kettle", True, 70, "claude-opus-5-6"), ("Draft the release notes", "atlas-docs", False, 2400, "claude-sonnet-5-6")]
+sess = lambda h, w, a, s, m, **k: {"heading": h, "where": w, "active": a, "t": NOW - s, "speech": "", "tk": rnd.randint(2, 38) * 1_000_000, "n": rnd.randint(30, 400), "m": m, "start": NOW - s - rnd.randint(1200, 9000), **k}
+agents.roster[:] = [
+    {"name": "Claude Code", "on": True, "sessions": [sess(*x) for x in live]},
+    {"name": "Codex", "on": True, "sessions": [sess("Review the caching headers", "copper-kettle", True, 12, "gpt-6.3-astra")]},
+    {"name": "Orca", "on": True, "sessions": [sess("Triage of new issues", None, False, 1500, "claude-sonnet-5-6", bot="Bug Triage")]},
+    {"name": "Hermes", "on": True, "sessions": [], "platforms": {"telegram": "connected", "slack": "connected"}},
+    {"name": "Antigravity", "on": False, "sessions": []}]
+agents.bots[:] = [{"name": b, "folder": n.slug(b), "agent": "claude", "paused": False} for b in BOTS]
+
+
+def item(num, bot, title, st, start, goal, note=None, question=None):
+    t = NOW - start
+    h = [(t, bot, T("opened the item"), ""), (t + 300, bot, T("commented"), note or "Started. I will report back here.")] + ([(NOW - 600, bot, T("asked"), question)] if question else [])
+    agents.items.append({"hist": h[::-1], "question": question, "number": num, "bot": bot, "title": title, "st": st, "note": note, "goal": goal, "t": h[-1][0], "start": t, "end": NOW - start / 3 if st == "done" else None})
+
+
+item(31, "Release Manager", "Ship 2.4 to production", "needs_you", 5 * HOUR, "Version 2.4 is live and the smoke tests pass.", "Staging is green, 212 tests passed.", "Ship tonight or wait for Monday?")
+item(30, "Content Editor", "Refresh the autumn hiking guides", "working", 3 * HOUR, "Twelve guides reviewed with current opening dates.", "8 of 12 done.")
+item(29, "Bug Triage", "Group the duplicate map reports", "waiting", 9 * HOUR, "One issue per real problem.", "Waiting for the next crash report.")
+item(28, "Night Watch", "Rotate the old backups", "planned", 20 * HOUR, "Only the last 30 days are kept.")
+item(27, "Bug Triage", "Checkout fails with two coupons", "done", 26 * HOUR, "The total is right with any mix of coupons.", "Fixed in PR 118.")
+item(26, "Content Editor", "Broken links in the gear section", "done", 31 * HOUR, "No broken links left.", "14 links fixed.")
+midnight = n.midnight()
+auto = lambda name, bot, h, rec: {"id": hexid(), "name": name, "on": True, "recurrence": rec, "next_at": (t := midnight + h * HOUR) + (DAY if t < NOW else 0), "rrule": f"0 {h} * * *", "last": NOW - DAY / 2, "bot": bot}
+every = lambda h: T("every day, {}", agents.at(h, "0"))
+agents.automations[:] = [auto("Morning report", "Night Watch", 8, every(8)), auto("Issue triage", "Bug Triage", 14, every(14)), auto("Check scheduled posts", "Content Editor", 18, every(18)), auto("Verify backups", "Night Watch", 22, every(22))]
+agents.runs[:] = [{"title": a["name"], "st": "completed", "t": midnight + h * HOUR, "bot": a["bot"], "error": None} for a, h in zip(agents.automations, (8, 14, 18, 22)) if midnight + h * HOUR < NOW]
+agents.versions.update({"Claude Code": {"v": "2.1.355", "latest": None, "checked": True}, "Codex": {"v": "0.98.0", "latest": "0.99.1", "checked": True}, "Orca": {"v": "1.4.2", "latest": None, "checked": True}, "Hermes": {"v": "3.8.0", "latest": None, "checked": True}})
+for b in range(block - 96, block + 1):
+    if rnd.random() < wave(b * 900, .25) * .6:
+        agents.orca_n[b] = rnd.randint(4, 60)
+    if rnd.random() < .3:
+        agents.hermes_n[b] = rnd.randint(1, 18)
+
+# ── sites, servers, machine ─────────────────────────────────────
+PAGE = {"Trail Notes": "Hiking routes, maps and gear for every season", "Copper Kettle": "Small-batch tea, roasted weekly", "Copper Kettle API": "", "Atlas Docs": "Atlas documentation", "Lumen Studio": "Lighting design for homes and stages"}
+hb = int(NOW // 1800)
+for i, s in enumerate(n.config()["sites"]):
+    u, ms = s["url"], (182, 240, 96, 141, 410)[i]
+    infra.sites[u] = {"name": s["name"], "down_since": None, "ok": True, "ms": ms, "code": 200, "hops": 0, "tls_expires": NOW + (61, 44, 44, 11, 73)[i] * DAY, "tls_issuer": "Let's Encrypt", "final": u, "ip": f"203.0.113.{10 + i}",
+                      "srv": "cloudflare" if i < 2 else "nginx", "cache": "HIT" if i < 2 else None, "h3": i < 2, "hsts": True, "phases": {"DNS": 6, "Connect": 14, "TLS": 27, "Server": ms - 60, "Download": 13},
+                      "page": {"title": PAGE[s["name"]] or s["name"], "desc": PAGE[s["name"]], "noindex": False, "kb": (212, 164, 2, 88, 310)[i], "t": NOW}}
+    infra.hist[u] = {str(k): [30, 30 if not (i == 4 and k == hb - 19) else 21, int(30 * ms * (.8 + .35 * wave(k * 1800) * rnd.uniform(.6, 1.2)))] for k in range(hb - 48, hb + 1)}
+    infra.daily[u] = {iso(d): [1440, 1440 - (rnd.choice([0, 0, 0, 2, 7]) if i == 4 else 0)] for d in range(30)}
+    infra.domains[infra.root(u)] = {"expires": NOW + (210, 330, 330, 150, 32)[i] * DAY, "t": NOW}
+infra.outages[:] = [{"u": "https://lumen.example", "start": NOW - 9.6 * HOUR, "end": NOW - 9.45 * HOUR, "reason": "timed out"}]
+COMMITS = ["Add trail difficulty filters", "Cache map tiles at the edge", "Fix coupon rounding", "Bump dependencies", "Faster product search", "New empty states", "Handle expired sessions", "Rework the order e-mails", "Smaller hero images", "Retry failed webhooks"]
+
+
+def server(ident, name, cpu, mem, disk, projects):
+    services, deploys, backups = [], [], []
+    for proj, items in projects.items():
+        for sname, kind, host in items:
+            sid = hexid()
+            mine = []
+            if kind == "app":
+                for _ in range(rnd.randint(6, 16)):
+                    start = NOW - rnd.uniform(.02, 29) ** 1.0 * DAY
+                    dur = rnd.uniform(45, 210)
+                    mine.append({"id": hexid(), "sid": sid, "service": sname, "proj": proj, "stage": "production", "title": rnd.choice(COMMITS), "com": hexid(7), "st": "error" if rnd.random() < .05 else "done", "start": start, "end": start + dur, "dur": dur, "error": None})
+                mine.sort(key=lambda x: -x["start"])
+                mine[0]["st"] = "done"
+            bk = None if kind in ("app", "Redis") else NOW - rnd.uniform(3, 9) * HOUR
+            if bk:
+                backups += [{"service": sname, "sid": sid, "st": "done", "t": bk - i * DAY, "dest": "offsite-bucket"} for i in range(7)]
+            services.append({"id": sid, "proj": proj, "stage": "production", "name": sname, "kind": kind, "st": "done", "hosts": [f"https://{host}"] if host else [], "bk": bk, "last": mine[0] if mine else None,
+                             "containers": [{"name": f"{sname}.1", "st": "running", "detail": "Up 6 days (healthy)", "bad": False, "cpu": round(rnd.uniform(.3, 9), 1), "mem": rnd.randint(90, 900) * 2 ** 20, "lim": 32 * 2 ** 30}]})
+            deploys += mine
+    deploys.sort(key=lambda x: -x["start"])
+    infra.servers[ident] = {"name": name, "id": ident, "url": f"https://{ident}.example", "ok": True, "ms": 48, "msg": None, "services": services, "deploys": deploys, "containers": [c for s in services for c in s["containers"]], "backups": backups,
+                            "remotes": [], "disk": {"totalBytes": 400 * 2 ** 30, "usedBytes": int(disk * 4 * 2 ** 30)}, "cores": 8, "version": "v0.26.1", "traefik": {"v": "3.6.7", "latest": None}, "t": NOW, "code": 200,
+                            "backups_since": NOW - 30 * DAY, "cpu": cpu, "mem": mem * 2 ** 30, "mem_total": 32 * 2 ** 30, "down_since": None}
+
+
+server("aurora", "Aurora", 23, 14.2, 41, {"Trail Notes": [("web", "app", "trailnotes.example"), ("worker", "app", None), ("database", "Postgres", None), ("cache", "Redis", None)], "Atlas": [("docs", "app", "docs.atlas.example")]})
+server("borealis", "Borealis", 11, 9.6, 63, {"Copper Kettle": [("store", "app", "copperkettle.example"), ("api", "app", "api.copperkettle.example"), ("orders", "Postgres", None)], "Lumen": [("site", "app", "lumen.example")]})
+infra.network[:] = [{"name": a, "so": so, "on": on, "seen": NOW - s, "exp": NOW + 120 * DAY, "ip": f"100.64.0.{i + 1}", "me": i == 0} for i, (a, so, on, s) in enumerate((("workstation", "linux", True, 0), ("laptop", "macOS", True, 0), ("phone", "iOS", True, 0), ("aurora", "linux", True, 0), ("tablet", "iOS", False, 2 * DAY)))]
+G = 2 ** 30
+load = {"cpu": 24.0, "rx": 400.0}
+
+
+def machine():
+    """The same reading the real collector makes, drifting gently."""
+    t = time.time()
+    load["cpu"] = max(6, min(82, load["cpu"] + rnd.uniform(-6, 6) + (26 - load["cpu"]) * .1))
+    load["rx"] = max(60, min(1400, load["rx"] * rnd.uniform(.8, 1.26)))
+    cpu = load["cpu"]
+    ram = 46 + 3 * math.sin(t / 90)
+    infra.machine.update(updates=4, security=0, reboot=False, failures=[], kernel="6.17.0-12-generic", cpu=cpu, per_core=[max(1, min(100, cpu * rnd.uniform(.3, 1.8))) for _ in range(12)], ram=ram, ram_used=int(ram * .64 * G), ram_total=64 * G,
+                         cache=18 * G, swap_used=0, swap_total=8 * G, disk_pct=38.0, disk_used=760 * G, disk_free=1240 * G, disk_total=2000 * G, load_avg=(2.4, 2.1, 1.8), cores=12, rx=load["rx"] * 1024, tx=load["rx"] * 290, up=6.3 * DAY)
+
+
+for i in range(120):
+    machine()
+    for k in infra.trend:
+        infra.trend[k].append(round(infra.machine[k], 1))
+infra.collect_machine = machine
+infra.top_procs[:] = [{"name": a, "cpu": c, "mem": int(m * G), "n": q} for a, c, m, q in (("claude", 14.2, 2.9, 4), ("node", 8.1, 3.4, 11), ("codex", 5.6, 1.1, 2), ("postgres", 2.2, .8, 9), ("chrome", 1.9, 4.2, 23), ("glance", .1, .03, 1))]
+
+# ── code ────────────────────────────────────────────────────────
+PEOPLE = ["maya", "leo", "ines", "tom"]
+
+
+def repo(name, lang, desc, per_day, ci="SUCCESS", prs=(), vulns=()):
+    url, commits = f"https://github.example/acme/{name}", []
+    for back in range(28):
+        for _ in range(max(0, int(rnd.gauss(per_day, per_day * .8)) if (today - timedelta(back)).weekday() < 5 else rnd.random() < .2)):
+            t = min(NOW - 300, n.midnight(-back) + rnd.gauss(14, 3) * HOUR) - (0 if back else rnd.uniform(0, 3 * HOUR))
+            commits.append({"t": t, "title": rnd.choice(COMMITS), "url": url, "sha": hexid(7), "by": rnd.choice(PEOPLE)})
+    commits.sort(key=lambda c: -c["t"])
+    ps = [{"number": q, "title": t, "url": url, "start": NOW - a * DAY, "t": NOW - a * DAY / 3, "drafts": dr, "conflict": cf, "additions": ad, "deletions": de, "by": rnd.choice(PEOPLE), "ci": c} for q, t, a, dr, cf, ad, de, c in prs]
+    vs = [{"g": g, "package": p, "title": t, "url": url, "fix": f, "t": NOW - 4 * DAY} for g, p, t, f in vulns]
+    return {"id": n.slug(name), "name": name, "org": "acme", "url": url, "push": commits[0]["t"], "lang": lang, "desc": desc, "issues": rnd.randint(2, 24), "branches": rnd.randint(2, 14), "ver": {"tagName": f"v{rnd.randint(1, 4)}.{rnd.randint(0, 9)}.0", "url": url, "publishedAt": datetime.fromtimestamp(NOW - 5 * DAY).astimezone().isoformat()},
+            "branch": "main", "ci": ci, "ci_failures": [{"name": "e2e", "detail": "2 tests failed", "url": url}] if ci == "FAILURE" else [], "last": commits[0]["t"], "n_commits": len(commits), "commits": commits[:100], "days": dict(Counter(time.strftime("%Y-%m-%d", time.localtime(c["t"])) for c in commits)),
+            "prs": ps, "n_prs": len(ps), "vulns": vs, "n_vulns": len(vs)}
+
+
+github.data.update(me="maya", t=NOW, error=None, rev=[{"number": 118, "title": "Retry failed webhooks", "url": "https://github.example/acme/copper-kettle", "repo": "copper-kettle", "t": NOW - 5 * HOUR}], repos=[
+    repo("trail-notes", "TypeScript", "Hiking routes, maps and gear", 6, prs=[(204, "Offline maps", 3, False, False, 1240, 310, "SUCCESS"), (207, "Difficulty filters", 1, False, False, 380, 42, "PENDING")], vulns=[("MODERATE", "undici", "Response smuggling through malformed headers", "7.16.1")]),
+    repo("copper-kettle", "TypeScript", "Tea shop: storefront and API", 4, "FAILURE", [(118, "Retry failed webhooks", 1, False, False, 214, 61, "SUCCESS"), (116, "New order e-mails", 4, False, True, 640, 520, "SUCCESS")], [("HIGH", "image-size", "Endless loop on a crafted image", "2.0.3")]),
+    repo("atlas-docs", "MDX", "Product documentation", 2, prs=[(57, "Rewrite the quick start", 2, True, False, 420, 388, None)]), repo("infra", "HCL", "Servers, DNS and backups", 1), repo("design-tokens", "CSS", "Colors, type and spacing", 1)])
+
+
+# ── SEO ─────────────────────────────────────────────────────────
+def series(base, growth=.5, noise=.08, days=182, weekend=.8, digits=0):
+    out = []
+    for i in range(days):
+        d = today - timedelta(days - i)
+        v = base * (1 + growth * i / days) * (weekend if d.weekday() > 4 else 1) * (1 + .03 * math.sin(i / 9)) * rnd.gauss(1, noise)
+        out.append(round(v, digits) if digits else int(v))
+    return out
+
+
+def seo_site(ident, dom, scale, posts, queries, scheduled=(), drafts=(), revenue=False):
+    url = f"https://{dom}/"
+    ok = lambda d, ttl=600: {"t": NOW, "ok": NOW - 200, "d": d, "error": None, "missing": None}
+    pages = [url + n.slug(p) for p in posts]
+    c, i = series(900 * scale), series(31000 * scale, .7)
+    p = [round(14 - 4 * k / 182 + rnd.gauss(0, .35), 2) for k in range(182)]
+    org, tot = series(1050 * scale), series(1900 * scale)
+    gs, ga, rv = {}, {}, {}
+    for f in seo.WINDOWS:
+        k = f / 28
+        now_ = [int(x * scale * k) for x in (2900, 2100, 1650, 1200, 940, 700, 520, 410, 300, 210)]
+        row = lambda names, sign: [[(a := int(v * .3)) * sign, v if sign > 0 else v - a, v - a if sign > 0 else v, nm, round(3 + j * .9, 1), round(3.6 + j * .9, 1)] for j, (v, nm) in enumerate(zip(now_, names))]
+        gs[str(f)] = {"up": row(pages, 1)[:8], "down": row(pages[::-1], -1)[3:8], "queries_up": row(queries, 1)[:8], "queries_down": row(queries[::-1], -1)[4:8],
+                      "near": [[q, int(9000 * scale * k / (j + 1)), int(180 * scale * k / (j + 1)), round(6.1 + j * 1.3, 1)] for j, q in enumerate(queries)], "weak": [[u, int(12000 * scale * k / (j + 1)), 1.1, round(3.2 + j, 1), int(520 * scale * k / (j + 1))] for j, u in enumerate(pages[2:8])],
+                      "devices": [["MOBILE", int(17000 * scale * k), int(14800 * scale * k), int(6e5 * scale * k)], ["DESKTOP", int(9100 * scale * k), int(8900 * scale * k), int(3e5 * scale * k)], ["TABLET", int(700 * scale * k), int(760 * scale * k), int(2e4 * scale * k)]],
+                      "country": [[a, int(b * scale * k), int(b * .88 * scale * k), int(b * 34 * scale * k)] for a, b in (("usa", 11200), ("gbr", 4300), ("can", 3100), ("deu", 1900), ("aus", 1500), ("nld", 900), ("bra", 700), ("jpn", 480))],
+                      "by_language": [["en", int(23000 * scale * k), int(20500 * scale * k)], ["de", int(2100 * scale * k), int(1500 * scale * k)], ["es", int(1700 * scale * k), int(1250 * scale * k)]], "n_pages": 340, "n_searches": 2900}
+        v = sum(tot[-f:])
+        b = sum(tot[-2 * f:-f]) if 2 * f <= 182 else 0
+        ga[str(f)] = {"channels": [[a, int(v * s), int(b * s * g)] for a, s, g in (("Organic Search", .57, .93), ("Direct", .19, 1.02), ("Referral", .09, .8), ("Organic Social", .08, .9), ("Email", .04, .7), ("AI Assistant", .03, .5))],
+                      "country": [[a, int(v * s), int(b * s), g] for a, s, g in (("United States", .41, 63), ("United Kingdom", .15, 61), ("Canada", .11, 66), ("Germany", .07, 58), ("Australia", .05, 60), ("Netherlands", .03, 57))], "robots": [0, 0, []],
+                      "devices": [["mobile", int(v * .62), int(b * .6)], ["desktop", int(v * .34), int(b * .36)], ["tablet", int(v * .04), int(b * .04)]], "ai": [["chatgpt.com", int(v * .017), int(b * .009)], ["perplexity.ai", int(v * .008), int(b * .005)], ["gemini.google.com", int(v * .005), int(b * .002)]],
+                      "pgs": [[u.replace(url, "/"), int(v * .09 / (j + 1)), int(b * .08 / (j + 1)), 140 - 9 * j] for j, u in enumerate(pages)], "totals": {"at": [v, v * .8, .61, 128.0, v * 2.1], "an": [b, b * .8, .58, 119.0, b * 2.0]}}
+        if revenue:
+            g = 46 * f
+            cut = lambda names, s: [[nm, round(g * s / (j + 1), 2), round(24 - 2.1 * j, 2), int(g * s * 45 / (j + 1))] for j, nm in enumerate(names)]
+            rv[str(f)] = {"pgs": cut(pages, .24), "devices": cut(["Mobile", "Desktop", "Tablet"], .5), "traffic": cut(["Google Search", "Direct", "Google Discover", "Pinterest", "Facebook"], .42), "country": cut(["United States", "United Kingdom", "Canada", "Australia", "Germany"], .43),
+                          "cat": cut(["Routes", "Gear", "Maps", "Food"], .46), "ad_units": cut(["Content", "Footer", "Sidebar", "Video"], .47)}
+    sources = seo.data.setdefault(ident, {})
+    sources["gsc"] = ok({"end": iso(2), "c": c, "i": i, "p": p, "f": gs})
+    sources["recent"] = ok({"hours": [[int(NOW // HOUR - k) * HOUR, int(38 * scale * wave(NOW - k * HOUR)), int(1300 * scale * wave(NOW - k * HOUR))] for k in range(76, 3, -1)], "page": {u: [int(60 * scale / (j + 1)), int(2100 * scale / (j + 1)), round(5 + j * .8, 1)] for j, u in enumerate(pages)},
+                             "sitemaps": [{"url": url + "sitemap.xml", "read_at": NOW - 5 * HOUR, "errors": 0, "notices": 0, "urls": int(860 * scale)}]})
+    sources["ga4"] = ok({"end": iso(1), "org": org, "tot": tot, "f": ga, "hours": [[int(NOW // HOUR - k) * HOUR, int(130 * scale * wave(NOW - k * HOUR) * rnd.uniform(.85, 1.15))] for k in range(76, -1, -1)]})
+    sources["raptive"] = ok({"end": iso(2), "g": series(44, .6, .1, digits=2), "pv": series(2100), "f": rv}) if revenue else {"t": NOW, "ok": None, "d": None, "error": None, "missing": None}
+    times = [min(NOW - 1500 - 900 * j, midnight + (9 + 3.2 * j) * HOUR) if j < 2 else midnight - (j - 1.4) * DAY / 1.6 for j in range(len(posts))]
+    sources["posts"] = ok({"day": today.isoformat(), "days": [rnd.choice([1, 1, 2, 2, 3, 4]) for _ in range(27)] + [2], "remaining": 0, "translated": [[times[0], "de"], [times[0], "es"]], "posts": [{"t": t, "title": x, "url": u} for t, x, u in zip(times, posts, pages)]})
+    for j, u in enumerate(pages):
+        seo.inspected[u] = {"t": NOW, "ok": j != 1, "st": "Submitted and indexed" if j != 1 else "Discovered - currently not indexed", "seen": NOW - 3 * HOUR}
+    sources["schedule"] = ok({"scheduled": [{"t": NOW + h * HOUR, "title": t, "loc": "en", "id": k} for k, (h, t) in enumerate(scheduled)], "drafts": [{"id": 50 + k, "title": t, "loc": lo, "st": "draft", "t": NOW - (k + 1) * 9 * HOUR} for k, (t, lo) in enumerate(drafts)]})
+    sources["index"] = ok({"n": len(posts)})
+    sources["audit"] = ok({"loc": [["en", 412, 3], ["de", 96, 0], ["es", 88, 1]], "problems": [["Long title", 9, ["A guide to every hut on the northern ridge (en)"]], ["No description", 4, ["Rain gear compared (en)"]]]})
+    v = [max(0, int(rnd.gauss(4, 1.6) * scale)) for _ in range(30)]
+    seo.live[ident] = {"t": NOW, "n": int(58 * scale), "min": v, "pgs": [[t, int(14 * scale / (j + 1)) + 1] for j, t in enumerate(posts[:6])], "country": [["United States", int(24 * scale) + 1], ["United Kingdom", int(9 * scale) + 1], ["Canada", int(6 * scale) + 1], ["Germany", int(4 * scale) + 1]]}
+
+
+seo_site("trailnotes", "trailnotes.example", 1, ["Seven ridge walks for clear winter days", "Which map app works without signal", "How to layer for wind and rain", "The quiet side of the lake loop", "Huts that stay open all year", "A first overnight, step by step", "Trail runners or boots", "What to pack for a two-day hike", "Reading the weather from the ridge", "Snacks that survive the climb"],
+         ["winter ridge walks", "offline hiking map", "how to layer for hiking", "lake loop trail", "mountain huts open in winter", "first overnight hike", "trail runners vs boots", "two day hike packing list", "mountain weather signs", "best hiking snacks"],
+         scheduled=((3.2, "Sunrise hikes under two hours"), (26, "Repairing a tent pole on the trail"), (49, "Five loops you can reach by train")), drafts=(("Rain gear compared", "en"), ("Hütten im Winter", "de"), ("Mapas sin conexión", "es")), revenue=True)
+seo_site("copperkettle", "copperkettle.example", .34, ["How long to steep oolong", "Roasting notes: December", "Cold brew without bitterness", "A teapot for one", "Storing tea at home", "Green tea at the right heat", "Gift boxes for tea people", "What first flush means", "Matcha without lumps", "Tea and cheese"],
+         ["how long to steep oolong", "roasted oolong", "cold brew tea", "small teapot", "how to store tea", "green tea temperature", "tea gift box", "first flush meaning", "matcha lumps", "tea and cheese pairing"], scheduled=((20, "Winter blends, tasted"),))
+n.write_json(n.STATE / "update.json", {"t": int(NOW), "ok_at": int(NOW), "version": "demo", "kind": None, "error": None})
+
+if __name__ == "__main__":
+    n.PUBLIC.mkdir(mode=0o700, parents=True, exist_ok=True)
+    panel.write_env()
+    panel.build()
+    n.repeat(panel.pulse, 5)
+    panel.ThreadingHTTPServer(("127.0.0.1", panel.PORT), panel.Web).serve_forever()

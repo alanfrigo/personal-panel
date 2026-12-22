@@ -1,0 +1,16 @@
+[Unit]
+Description=Personal Panel: Glance (pages)
+Wants=personal-panel.service
+After=personal-panel.service
+
+[Service]
+Environment=PANEL_APP=%h/.local/share/personal-panel GLANCE_PORT=8090 PANEL_PORT=8091 PANEL_VERSION=0 PANEL_LANG=en PANEL_NAME=Panel
+Environment=NAV_TODAY=Today NAV_AI=AI NAV_AGENTS=Agents NAV_INFRA=Infra NAV_CODE=Code NAV_SEO=SEO
+EnvironmentFile=-%h/.local/state/personal-panel/glance.env
+ExecStart=%h/.local/lib/personal-panel/glance --config %h/.local/share/personal-panel/config/glance.yml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

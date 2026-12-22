@@ -1,0 +1,63 @@
+# Glance: only the frame. The content of every page comes from the collector (personal-panel.service).
+# The ${...} variables are set in systemd/personal-panel-glance.service and in the state folder (glance.env).
+server:
+  host: 127.0.0.1
+  port: ${GLANCE_PORT}
+  proxied: true
+  assets-path: ${PANEL_APP}/web
+
+branding:
+  hide-footer: true
+  app-name: ${PANEL_NAME}
+  favicon-url: /assets/icon.svg
+  app-icon-url: /assets/icon.png
+  app-background-color: "#0a0a0c"
+
+theme:
+  background-color: 240 9 4
+  primary-color: 48 22 96
+  positive-color: 144 70 55
+  negative-color: 3 100 66
+  disable-picker: true
+  custom-css-file: /assets/panel.css
+
+document:
+  head: |
+    <script>document.documentElement.dataset.a = pageData.slug; document.documentElement.lang = "${PANEL_LANG}"</script>
+    <link rel="preload" href="/assets/mona.woff2" as="font" type="font/woff2" crossorigin>
+    <script defer src="/assets/panel.js?v=${PANEL_VERSION}"></script>
+
+pages:
+  - name: ${NAV_TODAY}
+    slug: today
+    width: wide
+    columns:
+      - size: full
+        widgets:
+          - &screen
+            type: extension
+            title: Panel
+            hide-header: true
+            url: http://127.0.0.1:${PANEL_PORT}/today
+            cache: 3s
+            allow-potentially-dangerous-html: true
+  - name: ${NAV_AI}
+    slug: ai
+    width: wide
+    columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/ai" }] }]
+  - name: ${NAV_AGENTS}
+    slug: agents
+    width: wide
+    columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/agents" }] }]
+  - name: ${NAV_INFRA}
+    slug: infra
+    width: wide
+    columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/infra" }] }]
+  - name: ${NAV_CODE}
+    slug: code
+    width: wide
+    columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/code" }] }]
+  - name: ${NAV_SEO}
+    slug: seo
+    width: wide
+    columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/seo" }] }]
