@@ -28,6 +28,7 @@
     "used": "usado",
     "Total": "Total",
     "{} days before": "{} dias antes",
+    "Same day last month": "Mesmo dia do mês passado",
     "now": "agora",
     "{} months": "{} meses",
     "{} ago": "há {}",
@@ -64,8 +65,8 @@
   // ── choices (period, site, metric): remembered across visits ──
   let chosen = {};
   try { chosen = JSON.parse(localStorage.getItem('panel-choices')) || {}; } catch { /* no storage: use the default */ }
-  for (const [k, v] of new URLSearchParams(location.search)) chosen[k] = v; // /seo?site=…&part=…&days=… opens with these already chosen
-  const choice = (g) => { const v = [...g.children].map((b) => b.dataset.v); return [chosen[g.dataset.op], g.dataset.p, v[0]].find((x) => v.includes(x)); };
+  const visit = Object.fromEntries(new URLSearchParams(location.search)); // /seo?site=…&part=…&days=… opens with these, only for this visit
+  const choice = (g) => { const v = [...g.children].map((b) => b.dataset.v); return [visit[g.dataset.op], chosen[g.dataset.op], g.dataset.p, v[0]].find((x) => v.includes(x)); };
   function applyChoices(c = document) {
     const cache = new Map();
     $$('[data-op]', c).forEach((g) => { const v = choice(g); [...g.children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === v)); });
@@ -75,8 +76,15 @@
       if (!(k in m)) { const g = zone.querySelector(`[data-op="${k}"]`) || $(`[data-op="${k}"]`); m[k] = g && choice(g); }
       e.hidden = m[k] != null && m[k] !== e.dataset.se.slice(i + 1);
     });
+    $$('a[data-carry]', c).forEach((a) => { const [to, from] = a.dataset.carry.split(':'), g = $(`[data-op="${from}"]`); if (g) a.search = `?${to}=${choice(g)}`; });
   }
-  const days = () => { const g = $('[data-op="days"]'); return g ? +choice(g) : 28; };
+  const periodOf = (g) => { const c = $(`[data-op="${g.op || 'days'}"]`); return c ? choice(c) : '28'; };
+  // a daily series cut to the chosen period, and the one it is compared with: same rules as `span` in core.py
+  function cutDays(v, end, p) {
+    if (p !== 'mtd') { const d = Math.min(+p, v.length); return [v.slice(-d), v.slice(-2 * d, -d)]; }
+    const e = new Date(`${end}T12:00`), d = e.getDate(), before = new Date(e.getFullYear(), e.getMonth(), 0).getDate(), a = Math.max(0, v.length - d - before);
+    return [v.slice(-d), v.slice(a, a + Math.min(d, before))];
+  }
 
   // ── charts ──
   const memo = new WeakMap();
@@ -94,8 +102,8 @@
     if (g.t === 'burn') return burn(f, m, w, bottom);
     let x = g.x, s = g.s, prev = null, xl = null;
     if (g.days) {
-      const v = s[0].v, d = Math.min(days(), v.length), ds = daysUntil(g.u, d);
-      x = ds.map(shortDate); xl = ds.map((q) => `${DOW[q.getDay()]} ${shortDate(q)}`); s = [{ ...s[0], v: v.slice(-d) }]; prev = g.cmp ? v.slice(-2 * d, -d) : null;
+      const [v, before] = cutDays(s[0].v, g.u, periodOf(g)), ds = daysUntil(g.u, v.length);
+      x = ds.map(shortDate); xl = ds.map((q) => `${DOW[q.getDay()]} ${shortDate(q)}`); s = [{ ...s[0], v }]; prev = g.cmp ? before : null;
     }
     const n = x.length, tot = g.t === 'bars' ? x.map((_, i) => s.reduce((a, q) => a + (q.v[i] || 0), 0)) : null;
     const vals = (tot || [...s.flatMap((q) => q.v), ...(prev || [])]).filter((v) => v != null && (g.f !== 'pos' || v > 0));
@@ -181,7 +189,7 @@
       const F = FMT[g.f];
       m.s.forEach((q) => q.v[i] != null && (g.t !== 'bars' || q.v[i] || m.s.length === 1) && addRow(q.n, F(q.v[i]), m.s.length > 1 ? q.c : null));
       if (g.t === 'bars' && m.s.length > 1) addRow(T('Total'), F(m.tot[i]));
-      if (m.prev) addRow(T('{} days before', days()), F(m.prev[i] || 0));
+      if (m.prev?.[i] != null) { const p = periodOf(g); addRow(p === 'mtd' ? T('Same day last month') : T('{} days before', p), F(m.prev[i])); }
     }
     hint.replaceChildren(t); reveal();
     place(r.left + px, y ?? r.top + 20);
@@ -343,7 +351,7 @@
     const e = id && (document.getElementById(id) || $(`section[id^="${CSS.escape(id)}-"]`));
     if (e) {
       // the target may be in a hidden part: open that part before scrolling
-      for (let h = e.closest('[data-se][hidden]'); h; h = e.closest('[data-se][hidden]')) { const [k, v] = h.dataset.se.split('='); chosen[k] = v; applyChoices(); if (h.hidden) break; }
+      for (let h = e.closest('[data-se][hidden]'); h; h = e.closest('[data-se][hidden]')) { const [k, v] = h.dataset.se.split('='); visit[k] = v; applyChoices(); if (h.hidden) break; }
       e.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' }); e.classList.add('blink'); setTimeout(() => e.classList.remove('blink'), 1700);
     }
   }
@@ -353,7 +361,7 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-op] > button');
     if (e.target.closest?.('[data-bell]')) return void toggleReminders();
-    if (b) { chosen[b.parentElement.dataset.op] = b.dataset.v; store.set('panel-choices', { ...chosen, day: undefined }); applyChoices(); // the calendar always opens on today
+    if (b) { const k = b.parentElement.dataset.op; chosen[k] = b.dataset.v; if (k in visit) { delete visit[k]; const u = new URL(location); u.searchParams.delete(k); history.replaceState(null, '', u); } store.set('panel-choices', { ...chosen, day: undefined }); applyChoices(); // the calendar always opens on today
       $$('figure.g').forEach((f) => data(f).g.days && draw(f)); return; }
     const a = e.target.closest?.('a[href*="#"]');
     if (a && a.pathname === location.pathname && a.hash === location.hash && a.hash) { e.preventDefault(); goToHash(); }

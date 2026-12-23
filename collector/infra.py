@@ -93,8 +93,8 @@ def probe(url, body=1024, timeout=15, hops=4):
         if body > 5000:
             tx = rest.decode(errors="replace")
             t = re.search(r"<title[^>]*>(.*?)</title>", tx, re.S | re.I)
-            m = re.search(r'<goal[^>]+name=["\']robots["\'][^>]*>', tx, re.I)
-            d = re.search(r'<goal[^>]+name=["\']description["\'][^>]*content=["\']([^"\']*)', tx, re.I)
+            m = re.search(r'<meta[^>]+name=["\']robots["\'][^>]*>', tx, re.I)
+            d = re.search(r'<meta[^>]+name=["\']description["\'][^>]*content=["\']([^"\']*)', tx, re.I)
             r["page"] = {"title": html.unescape(re.sub(r"\s+", " ", t[1]).strip()) if t else None, "desc": html.unescape(d[1]) if d else None,
                         "noindex": "noindex" in (m[0].lower() if m else "") or "noindex" in h.get("x-robots-tag", "").lower(),
                         "kb": round(len(rest) / 1024), "t": time.time()}

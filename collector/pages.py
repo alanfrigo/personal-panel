@@ -16,7 +16,7 @@ import core as n
 from i18n import L, T
 import projects as pj
 import seo
-from ui import (bars, block, delta, iso_day, e, badge, strip, sheet, external, chart, clock, ic, legend, meter, sheet_template, choices, time_ago, countdown, table, empty, day_label)
+from ui import (bars, block, delta, iso_day, e, badge, strip, sheet, external, chart, clock, ic, legend, meter, sheet_template, choices, time_ago, countdown, table, empty, day_label, periods, by_period, within)
 
 TOOLS = {"OMP": "var(--s1)", "Claude Code": "var(--s2)", "Codex": "var(--s3)", "Hermes": "var(--s4)"}  # color follows the tool, always
 WEEKDAYS = [T("Monday#2"), T("Tuesday#2"), T("Wednesday#2"), T("Thursday#2"), T("Friday#2"), T("Saturday#2"), T("Sunday#2")]
@@ -436,8 +436,10 @@ def tank(k, c):
             f'<div class="vessel" style="--p:{left_pct:.1f}"><i class="liquid"></i>{mark}</div><b>{left_pct:.0f}%</b><a href="/ai#{anchor(k)}">{ident}</a><small>{e(name)}</small><small class="pz">{e(pz)}</small></li>')
 
 
-def tile(area, heading, href, body, cls=""):
-    return f'<section class="p {cls}" data-area="{area}"><h2><a href="{href}">{heading}{ic("ir")}</a></h2>{body}</section>'
+def tile(area, heading, href, body, cls="", side="", carry=""):
+    """`side` holds the period selector; `carry` ("days:t-revenue") opens the page on the period chosen here."""
+    h = f'<h2><a href="{href}"{f" data-carry={carry}" if carry else ""}>{heading}{ic("ir")}</a></h2>'
+    return f'<section class="p {cls}" data-area="{area}">{f"<div class=top>{h}{side}</div>" if side else h}{body}</section>'
 
 
 def response_text(s):

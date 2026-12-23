@@ -117,6 +117,24 @@ def choices(name, items, label, default=""):
     return f'<div class="choices" role="group" aria-label="{e(label)}" data-op="{name}"{f" data-p={default}" if default else ""}>' + "".join(f'<button type="button" data-v="{e(v)}">{e(t)}</button>' for v, t in items) + "</div>"
 
 
+PERIODS = {"24h": "24 h", "7": T("7 days"), "28": T("28 days"), "30": T("30 days"), "mtd": T("This month"), "90": T("90 days")}
+
+
+def periods(name, options, default=""):
+    """Period selector. `name` is what the browser remembers, so each card keeps its own choice."""
+    return choices(name, [(w, PERIODS[w]) for w in options], T("Period"), default)
+
+
+def by_period(name, options, f):
+    """The same content once per period; the browser shows the chosen one."""
+    return "".join(f'<div data-se="{name}={w}">{f(w)}</div>' for w in options)
+
+
+def within(w):
+    """'in 28 days' or 'this month', to go after a number."""
+    return T("this month") if w == "mtd" else T("in 24 hours") if w == "24h" else T("in {} days", w)
+
+
 def empty(t):
     return f'<p class="empty">{t}</p>'
 

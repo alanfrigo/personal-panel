@@ -8,7 +8,7 @@ import threading
 import time
 import tomllib
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from i18n import CONF, LANG, T
@@ -145,6 +145,23 @@ def short_date(d, year=False):
 def midnight(days=0):
     h = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     return h.timestamp() + days * 86400
+
+
+def span(w, end):
+    """The period `w` that ends on the day `end`, and the one it is compared with: ((first, last), (first, last)).
+    `w` is a number of days or "mtd", this month so far, which is compared with the same days of the previous month."""
+    if w == "mtd":
+        start = end.replace(day=1)
+        last = start - timedelta(1)
+        return (start, end), (last.replace(day=1), min(last, last.replace(day=1) + (end - start)))
+    start = end - timedelta(int(w) - 1)
+    return (start, end), (start - timedelta(int(w)), start - timedelta(1))
+
+
+def cut(v, w, end, skip=0):
+    """The part of a daily series, whose last value is the day `end`, inside a period (skip=1: the one before it)."""
+    a, b = span(w, end)[skip]
+    return v[max(0, len(v) - 1 - (end - a).days):max(0, len(v) - (end - b).days)]
 
 
 # ── numbers ─────────────────────────────────────────────────────
