@@ -59,7 +59,7 @@ conf = read(CONF / "config.toml", tomllib.loads)
 for t in [*texts({k: v for k, v in conf.items() if k != "language"}), *conf.get("accounts", {}).get("names", {})]:
     add(t)
 for x in read(H / ".local/share/personal-panel/web/data/search.json") or []:
-    if len(x[2].split("/")) > 1 and "#" in x[2]:
+    if len(x[2].split("/")) > 1 and "#" in x[2] and not x[2].startswith("/projects"):  # projects come below, without one-word names
         add(x[0])
 for x in (read(STATE / "code.json") or {}).get("repos", []):
     personal.update((x["name"], x["org"]))
@@ -99,12 +99,15 @@ for d in ("secrets", "accounts"):
 
 owner = re.sub(r".*[:/]([^/]+)/[^/]+$", r"\1", git("config", "--default", "", "remote.origin.url").strip()).lower()  # part of the repository address
 personal = {t.lower() for t in personal if len(t) >= 4 and t.lower() not in GENERIC | {owner} and not t.isdigit()}
-target = re.compile(r"(?<![\w-])(" + "|".join(sorted(map(re.escape, personal), key=len, reverse=True)) + r")(?![\w-])") if personal else None
+words = {t: set(re.findall(r"\w+", t)) for t in personal}
 PATTERN = re.compile(r"(?<![a-z])sk-[\w\-]{16,}|gh[pousr]_\w{20,}|ya29\.|eyJ[\w\-]{20,}|-----BEGIN [A-Z ]*PRIVATE|AIza[\w\-]{30,}")
 found = []
 
 
 def look(where, text):
+    here = set(re.findall(r"\w+", text.lower()))  # only the terms whose every word is in the text are worth searching
+    near = sorted((t for t, w in words.items() if w <= here), key=len, reverse=True)
+    target = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, near)) + r")(?![\w-])") if near else None
     for i, line in enumerate(text.split("\n"), 1):
         if target and (m := target.search(line.lower())):
             found.append(f"{where}:{i}: {m[1]}")
