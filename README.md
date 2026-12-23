@@ -64,7 +64,7 @@ Your GitHub organizations: commits, pull requests, builds and serious vulnerabil
 <td valign="top">
 <img src="docs/images/seo.png" alt="SEO page: search clicks, chart and main numbers for the selected site">
 <h3>SEO</h3>
-Search Console, Analytics and Raptive side by side, per site and period: what works, what fell, what is almost at the top, revenue, where the month is heading and people reading right now.
+Search Console, Analytics, Bing and Raptive side by side, per site and period: what works, what fell, what each post earned by age and topic, today hour by hour, and people apart from bots.
 </td>
 <td valign="top">
 <img src="docs/images/sheet.png" alt="Side sheet of a site with uptime, response time and certificate">
@@ -172,6 +172,7 @@ panel seo <domain> [name]                        adds a site to the SEO page
 panel calendar <name>                            adds a calendar by its .ics link, or replaces the link
 panel project <folder> [name]                    follows a project by the progress in its changelog
 panel connect google <key.json>                  Search Console and Analytics
+panel connect bing                               Bing Webmaster Tools
 panel connect raptive                            Raptive
 panel connect mcp <id>                           the site's own MCP
 panel language <en|pt-BR>                        changes the language

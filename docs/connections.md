@@ -51,10 +51,22 @@ One service account covers both.
 
 It needs the `python3-cryptography` package, which the installer already adds.
 
+## Bing Webmaster Tools
+
+Shows clicks, impressions, searches and pages on Bing, which also feeds Copilot.
+
+1. In [Bing Webmaster Tools](https://www.bing.com/webmasters), add and verify each site. It can import them from Search Console.
+2. Open **Settings** (top right), **API Access**, accept the terms, then **API Key, Generate API Key**. One key works for every verified site.
+3. Run `panel connect bing` and paste the key.
+
+Daily numbers follow the chosen period. Bing gives searches and pages by whole weeks, so those two lists are rounded to weeks. Without a key, the page still compares what Bing and Google visitors earn, if Raptive is connected.
+
 ## Raptive
 
 1. In the Raptive dashboard, open **Account Settings, Raptive Creator API** and create a credential.
 2. Run `panel connect raptive` and enter the Client ID and the Client Secret.
+
+The dashboard then reads the title, date and topic of each page that earned something, from the page itself: up to 60 pages every 10 minutes, each one only once. Until it finishes, the page says how many are missing.
 
 ## The site's MCP
 

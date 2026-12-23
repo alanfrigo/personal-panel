@@ -48,9 +48,17 @@ The **collector** (Python, standard library plus `cryptography`) gathers the dat
 | `agenda.py` | calendars, with repetitions and exceptions | each `.ics` link | 5 min |
 | `projects.py` | progress, milestones, stories and artwork of projects | the project folder, or a copy of its remote when that is newer ([how](projects.md)) | 5 min |
 | `seo.py` | Search Console, Analytics, Raptive, feed, MCP | official APIs and the site itself | each source at its own pace (`SOURCES`) |
+| | Bing: clicks, searches and pages | Bing Webmaster Tools API | 3 h |
+| | title, date and topic of the posts that earn | the posts themselves, each one once, kept in `pages-<site>.json` | up to 60 every 10 min |
 | | visitors now | Analytics in real time | 1 min |
 
 Calendar reminders are the browser's job: `live.json` carries the events of the next 12 hours and `web/panel.js` shows a system notification through `web/sw.js`, which has no other role and caches nothing.
+
+**Since your last visit.** `news.json` has the events of the last 7 days, with a kind for each one (`KINDS` in `pages.py`). The browser remembers when it was last here (`panel-visit`), counts what came after and fills the strip on Today. Half an hour away starts a new visit. Nothing about visits leaves the browser.
+
+**People and bots.** Analytics does not say which visits are bots, so this is an estimate: a country with 25 visits or more in 7 days and under 10% of them engaged is counted as bots (`split_bots` in `seo.py`). Totals named "people" leave those countries out.
+
+**When a page does not come.** `panel.js` draws an outline while it waits. After 9 s it says what is wrong (the collector stopped, or this device lost contact), offers a button and tries again every 5 s.
 
 `core.py` has what is shared (paths, HTTP, dates, numbers). `ui.py` has the visual blocks. `pages.py` builds the pages and the list of what needs you on Today. `i18n.py` picks the language.
 

@@ -49,6 +49,15 @@
     "You will be told before each event, while the dashboard is open in a tab.": "Você será avisado antes de cada evento, enquanto o painel estiver aberto em uma aba.",
     "Starts at {}, {}": "Começa às {}, {}",
     "Join": "Entrar",
+    "Since your last visit": "Desde sua última visita",
+    "In the last 24 hours": "Nas últimas 24 horas",
+    "Got it": "Já vi",
+    "No answer yet": "Ainda sem resposta",
+    "Try again": "Tentar de novo",
+    "Trying again every 5 seconds.": "Tentando de novo a cada 5 segundos.",
+    "The collector stopped {}. See why with:": "O coletor parou {}. Veja o motivo com:",
+    "The page is taking longer than usual.": "A página está demorando mais que o normal.",
+    "This device lost contact with the dashboard. Check the network or Tailscale.": "Este aparelho perdeu contato com o painel. Confira a rede ou o Tailscale.",
   };
   const T = (s, ...a) => { let i = 0; return ((lang !== 'en' && PT[s]) || s).replace(/\{\}/g, () => a[i++]); };
 
@@ -278,7 +287,8 @@
     if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b);
     if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
     if (a.nodeType !== 1) return;
-    const g = a.dataset?.g, mine = a.dataset?.se ? ['hidden'] : a.parentElement?.dataset.op ? ['aria-pressed'] : a.matches('figure.g') ? ['class'] : [];
+    if (a.dataset?.away != null) return; // filled here, from news.json
+    const g = a.dataset?.g, mine = [...(a.dataset?.se ? ['hidden'] : []), ...(a.parentElement?.dataset.op ? ['aria-pressed'] : []), ...(a.matches('figure.g') ? ['class'] : [])];
     for (const t of [...b.attributes]) if (!mine.includes(t.name) && a.getAttribute(t.name) !== t.value) a.setAttribute(t.name, t.value);
     for (const t of [...a.attributes]) if (!mine.includes(t.name) && !b.hasAttribute(t.name)) a.removeAttribute(t.name);
     if (a.nodeName === 'TEMPLATE') { if (a.innerHTML !== b.innerHTML) a.innerHTML = b.innerHTML; return; }
@@ -300,6 +310,39 @@
     } catch { /* older browser: take the full version */ }
     return get(`/api/pages/${page}/content/`, 'text');
   }
+
+  // ── since the last visit: the server lists a week of events, the browser knows when it was last here ──
+  const AWAY = 1800; // half an hour without looking starts a new visit
+  let since = 0, first = false;
+  function arrive() {
+    const v = store.get('panel-visit') || {}, now = Date.now() / 1000;
+    first = !v.seen; since = v.since || now - 86400;
+    if (v.seen && now - v.seen > AWAY) since = v.seen;
+    store.set('panel-visit', { since, seen: now });
+  }
+  const seen = () => { const v = store.get('panel-visit') || {}, now = Date.now() / 1000; if (now - (v.seen || 0) > AWAY) { arrive(); paintAway(); } else store.set('panel-visit', { since: v.since ?? since, seen: now }); };
+  let newsHash = '';
+  async function paintAway() {
+    const box = $('[data-away]');
+    if (!box) return;
+    let x; try { x = await get('/assets/data/news.json', 'json'); } catch { return; }
+    const ev = x.ev.filter((v) => v[0] > since), sums = {};
+    for (const [, k, q] of ev) sums[k] = (sums[k] || 0) + q;
+    const kinds = Object.keys(x.kinds).filter((k) => sums[k]), key = `${since}|${JSON.stringify(sums)}`;
+    if (key === newsHash) return;
+    newsHash = key; box.hidden = !kinds.length;
+    if (!kinds.length) return;
+    const when = el('time'); when.dataset.t = Math.floor(since);
+    const ok = el('button', { type: 'button', textContent: T('Got it') });
+    ok.onclick = () => { since = Date.now() / 1000; first = false; store.set('panel-visit', { since, seen: since }); paintAway(); };
+    const chips = el('ul', {}, ...kinds.map((k) => { const [area, one, many, href, bad] = x.kinds[k], a = el('a', { href: base + href }, el('b', { textContent: n0.format(sums[k]) }), el('span', { textContent: sums[k] === 1 ? one : many })), li = el('li', {}, a); li.dataset.area = area; if (bad) li.className = 'bad'; return li; }));
+    // what went wrong first, then the newest of each kind
+    const told = ev.filter((v) => v[3]), worth = [...told.filter((v) => x.kinds[v[1]][4]), ...kinds.filter((k) => !x.kinds[k][4]).map((k) => told.find((v) => v[1] === k)).filter(Boolean)].slice(0, 4);
+    const list = el('ol', {}, ...worth.map(([t, k, , html, detail]) => { const li = el('li'), p = el('p'); p.innerHTML = html; li.dataset.area = x.kinds[k][0]; const c = el('time', { textContent: dayTime(t) }); li.append(el('i'), el('div', {}, p, el('small', {}, c, ` · ${detail}`))); return li; }));
+    box.replaceChildren(el('header', {}, el('h2', { textContent: first ? T('In the last 24 hours') : T('Since your last visit') }), ...(first ? [] : [when]), ok), chips, list);
+    tick();
+  }
+
   let failures = 0, busy = false;
   async function pulse() {
     const screen = $('.screen');
@@ -312,7 +355,7 @@
         const fresh = new DOMParser().parseFromString(await fetchPage(), 'text/html').querySelector('.screen');
         if (fresh) { morph(screen, fresh); applyChoices(); observe(); refreshSheet(); paintBell(); }
       }
-      upcoming = v.ev || []; heard = Date.now();
+      upcoming = v.ev || []; heard = Date.now(); seen(); paintAway();
       const m = v.m;
       if (m) {
         setText('[data-v="cpu"]', n0.format(m.cpu)); setText('[data-v="ram"]', n0.format(m.ram)); setText('[data-v="rx"]', rate(m.rx)); setText('[data-v="tx"]', rate(m.tx));
@@ -362,7 +405,7 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-op] > button');
     if (e.target.closest?.('[data-bell]')) return void toggleReminders();
-    if (b) { const k = b.parentElement.dataset.op; chosen[k] = b.dataset.v; if (k in visit) { delete visit[k]; const u = new URL(location); u.searchParams.delete(k); history.replaceState(null, '', u); } store.set('panel-choices', { ...chosen, day: undefined }); applyChoices(); // the calendar always opens on today
+    if (b) { const k = b.parentElement.dataset.op; chosen[k] = b.dataset.v; if (k === 'cal') delete chosen.day; if (k in visit) { delete visit[k]; const u = new URL(location); u.searchParams.delete(k); history.replaceState(null, '', u); } store.set('panel-choices', { ...chosen, day: undefined }); applyChoices(); // the calendar always opens on today
       $$('figure.g').forEach((f) => data(f).g.days && draw(f)); return; }
     const a = e.target.closest?.('a[href*="#"]');
     if (a?.hash && !sheet.contains(a)) opener = a; // focus goes back to it when the sheet closes
@@ -401,6 +444,23 @@
   document.body.append(sheet, search, hint);
   tick();
   let ready = false;
+
+  // ── while the page does not come: its outline, then what is wrong and a way out ──
+  const waiting = el('div', { className: 'waiting', ariaHidden: 'true' }, el('div', { className: 'w-hero' }, el('i'), el('i'), el('i')), el('div', { className: 'w-grid' }, ...Array.from({ length: 6 }, () => el('i'))));
+  if (!$('.screen')) $('#page')?.append(waiting);
+  async function stuck() {
+    if (ready) return;
+    let why = T('The page is taking longer than usual.'), cmd = '';
+    try { const v = await get('/assets/data/live.json', 'json'), s = Date.now() / 1000 - v.t; if (s > 60) { why = T('The collector stopped {}. See why with:', T('{} ago', s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`)); cmd = 'journalctl --user -u personal-panel -n 50'; } }
+    catch { why = T('This device lost contact with the dashboard. Check the network or Tailscale.'); }
+    if (ready) return;
+    const box = $('.stuck') || el('div', { className: 'stuck' }); box.setAttribute('role', 'status');
+    box.replaceChildren(el('h1', { textContent: T('No answer yet') }), el('p', { textContent: why }), ...(cmd ? [el('code', { textContent: cmd })] : []), el('div', {}, el('button', { type: 'button', textContent: T('Try again'), onclick: () => location.reload() }), el('small', { textContent: T('Trying again every 5 seconds.') })));
+    waiting.remove(); $('#page')?.append(box);
+    try { if ((await get(`/api/pages/${page}/content/`, 'text')).includes('class="screen"')) return location.reload(); } catch { /* still down */ }
+    setTimeout(stuck, 5000);
+  }
+  if (!$('.screen')) setTimeout(stuck, 9000);
   function headline(h) { // the headline comes in word by word; at the end the text is back to how it was sent
     const before = [...h.childNodes].map((n) => n.cloneNode(true)); let k = 0;
     const wrap = (x) => { const p = el('span', { className: 'word-in' }, x); p.style.setProperty('--k', k++); return p; };
@@ -409,8 +469,8 @@
   }
   const begin = () => {
     if (ready || !$('.screen')) return;
-    ready = true;
-    applyChoices();
+    ready = true; waiting.remove(); $('.stuck')?.remove();
+    applyChoices(); arrive(); paintAway();
     whenVisible();
   };
   const whenVisible = () => { // Glance builds the page hidden: animation and scrolling only count once it shows
@@ -420,5 +480,5 @@
   };
   begin();
   if (!ready) { const o = new MutationObserver(() => { begin(); if (ready) o.disconnect(); }); o.observe($('#page-content') || document.body, { childList: true, subtree: true }); }
-  document.addEventListener('visibilitychange', pulse);
+  document.addEventListener('visibilitychange', () => { pulse(); });
 })();

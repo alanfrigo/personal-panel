@@ -68,6 +68,9 @@ def build():
             first.setdefault((ev["title"], ev["series"] or ev["s"]), ev)
     entries += [[f"{pages.event_title(ev)}, {n.when(ev['s'])}", "calendar", f"/today#event-{ev['id']}", T("Calendar")] for ev in first.values()]
     n.write_json(n.PUBLIC / "search.json", entries)
+    with n.lock:
+        news = pages.news()
+    n.write_json(n.PUBLIC / "news.json", news)
 
 
 def pulse():
@@ -129,6 +132,7 @@ HELP = T("""panel: manages the dashboard
   panel calendar <name>                            adds a calendar by its .ics link, or replaces the link
   panel project <folder> [name]                    follows a project by the progress in its changelog
   panel connect google <key.json>                  Search Console + Analytics (service account)
+  panel connect bing                               Bing Webmaster Tools
   panel connect raptive                            Raptive Creator API
   panel connect mcp <id>                           the site's own MCP, to see scheduled posts
   panel language <{}>                        changes the language
@@ -189,6 +193,12 @@ def connect(a):
             sys.exit(T("This JSON is not a service account key (type: service_account)."))
         try_it = lambda: [e["siteUrl"] for e in n.api("https://www.googleapis.com/webmasters/v3/sites", seo.google_h()).get("siteEntry", [])]
         hint = T("Give {} read access in Search Console and Analytics.", c['client_email'])
+    elif a == ["bing"]:
+        name = "bing.key"
+        print(T("In Bing Webmaster Tools: Settings, API access, API key."))
+        txt = getpass.getpass(T("Paste the key (hidden while typing): ")).strip()
+        try_it = lambda: [seo.domain(x["Url"]) for x in seo.bing("GetUserSites", txt) if x.get("IsVerified")]
+        hint = ""
     elif a == ["raptive"]:
         name = "raptive.key"
         txt = input("Client ID: ").strip() + ":" + getpass.getpass(T("Client Secret (hidden while typing): ")).strip()
@@ -295,6 +305,7 @@ def doctor():
         ok(cr, T("Google (Search Console and Analytics)"), T("the python3-cryptography package is missing"))
     else:
         op(False, T("Google (Search Console and Analytics)"), "panel connect google <key.json>")
+    op(n.secret("bing.key"), "Bing Webmaster Tools", "panel connect bing")
     op(n.secret("raptive.key"), "Raptive", "panel connect raptive")
     for c in agenda.configured():
         op(n.secret(f"calendar-{c['id']}.url"), T("Calendar {}", c.get("name") or c["id"]), f"panel calendar {c['id']}")

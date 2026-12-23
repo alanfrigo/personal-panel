@@ -1,4 +1,4 @@
-"""SEO: Search Console, Google Analytics 4, Raptive and publishing (sitemap, public feed and the site's MCP).
+"""SEO: Search Console, Bing Webmaster Tools, Google Analytics 4, Raptive and publishing (sitemap, public feed and the site's MCP).
 
 Queries only. A site's MCP may have tools that publish; here there is a closed list of the ones that only read.
 """
@@ -23,11 +23,13 @@ data = {}   # site id -> {source: {t, d, error, missing}}
 live = {}    # site id -> visitors right now
 inspected = {}  # url -> {t, ok, st, seen}
 articles = {}  # site id -> {url: [published, title]}
+details = {}   # site id -> {path: [published or 0, title, topic]}, of the pages that earn
 WINDOWS = ("7", "28", "mtd", "90")
 KEEP_DAYS = 182
 RAPTIVE = "https://publisher-api.raptive.com"
 GSC = "https://www.googleapis.com/webmasters/v3/sites"
 GA = "https://analyticsdata.googleapis.com/v1beta/properties"
+BING = "https://ssl.bing.com/webmaster/api.svc/json"
 LANGUAGES = {"en": "English", "de": "German", "es": "Spanish", "fr": "French", "pt-br": "Portuguese", "ru": "Russian", "it": "Italian", "tr": "Turkish", "uk": "Ukrainian"}
 
 
@@ -103,7 +105,7 @@ def daily_series(mapping, end, size=KEEP_DAYS):
 
 
 # ── sites ───────────────────────────────────────────────────────
-found = {"t": 0, "gsc": {}, "rap": {}, "ga4": {}}
+found = {"t": 0, "gsc": {}, "rap": {}, "ga4": {}, "bing": {}}
 
 
 def discover():
@@ -125,6 +127,11 @@ def discover():
         found["ga4"] = a
     if h := raptive_h():
         found["rap"] = {domain(x.get("url") or ""): x["id"] for x in n.api(RAPTIVE + "/creator-api/v1/sites", h)["data"]}
+    if n.secret("bing.key"):
+        try:
+            found["bing"] = {domain(x["Url"]): x["Url"] for x in bing("GetUserSites") if x.get("IsVerified")}
+        except Exception as e:  # the other sources do not depend on it
+            n.log("bing", repr(e))
     found["t"] = time.time()
 
 
@@ -217,9 +224,56 @@ def col_recent(s):
     return {"hours": [[int(n.epoch(r["keys"][0])), r["clicks"], r["impressions"]] for r in hs], "page": {r["keys"][0]: [r["clicks"], r["impressions"], round(r["position"], 1)] for r in pg if r["keys"][0] in posts}, "sitemaps": sitemaps}
 
 
+# ── Bing ────────────────────────────────────────────────────────
+def bing(method, key="", **k):
+    return n.api(f"{BING}/{method}?{urllib.parse.urlencode({**k, 'apikey': key or n.secret('bing.key')})}", timeout=60)["d"] or []
+
+
+def bing_day(v):
+    """'/Date(1316156400000-0700)/' -> the day it stands for. Bing counts days in Pacific time."""
+    return datetime.fromtimestamp(int(re.search(r"-?\d+", v)[0]) / 1000, ZoneInfo("America/Los_Angeles")).date()
+
+
+def bing_weeks(w, end):
+    """Searches and pages come added up by week, so a period becomes whole weeks."""
+    return -(-end.day // 7) if w == "mtd" else -(-int(w) // 7)
+
+
+def col_bing(s):
+    if not n.secret("bing.key"):
+        raise NotConnected("bing")
+    site = found["bing"].get(s["domain"])
+    if not site:
+        raise NotConnected("bing-access")
+    days = {bing_day(x["Date"]): x for x in bing("GetRankAndTrafficStats", siteUrl=site)}
+    if not days:
+        return None
+    end = max(days)
+    r = {"end": end.isoformat(), "c": daily_series({d.isoformat(): x["Clicks"] for d, x in days.items()}, end), "i": daily_series({d.isoformat(): x["Impressions"] for d, x in days.items()}, end), "f": {w: {} for w in WINDOWS}}
+    for name, method in (("queries", "GetQueryStats"), ("pgs", "GetPageStats")):
+        weeks = {}
+        for x in bing(method, siteUrl=site):
+            weeks.setdefault(bing_day(x["Date"]), []).append(x)
+        order = sorted(weeks, reverse=True)
+        for w in WINDOWS:
+            size, sums = bing_weeks(w, end), {}
+            for i, day in enumerate(order[:2 * size]):
+                for x in weeks[day]:
+                    y = sums.setdefault(x["Query"], [0, 0, 0, 0, 0])  # clicks, clicks before, impressions, position x weight, weight
+                    if i >= size:
+                        y[1] += x["Clicks"]
+                        continue
+                    y[0] += x["Clicks"]
+                    y[2] += x["Impressions"]
+                    if x["AvgImpressionPosition"] > 0:
+                        y[3] += x["AvgImpressionPosition"] * x["Impressions"]
+                        y[4] += x["Impressions"]
+            r["f"][w][name] = [[k, y[0], y[1], y[2], round(y[3] / y[4], 1) if y[4] else 0] for k, y in sorted(sums.items(), key=lambda z: (-z[1][0], -z[1][2])) if y[2]][:10]
+    return r
+
+
 # ── Analytics ───────────────────────────────────────────────────
 AI_SOURCES = "chatgpt|openai|perplexity|claude|gemini|copilot|deepseek|grok|you\\.com"
-
 
 
 def ga4_id(s):
@@ -231,6 +285,25 @@ def ga4_id(s):
 
 def rows(report):
     return [([v["value"] for v in l.get("dimensionValues", [])], [float(v["value"]) for v in l["metricValues"]]) for l in report.get("rows", [])]
+
+
+def split_bots(report, end):
+    """Bots per day, by country: many visits that do not read, scroll or click, looking at the 7 days up to each day.
+    Returns (bots per day, {country: bots per day}, countries that look like bots now)."""
+    first, by = end - timedelta(KEEP_DAYS - 1), {}
+    for (d, country), (sessions, engaged) in rows(report):
+        i = (date(int(d[:4]), int(d[4:6]), int(d[6:])) - first).days
+        by.setdefault(country, [[0, 0] for _ in range(KEEP_DAYS)])[i] = [int(sessions), int(engaged)]
+    bots, now = {}, []
+    for country, v in by.items():
+        for i in range(KEEP_DAYS):
+            week = v[max(0, i - 6):i + 1]
+            seen = sum(x[0] for x in week)
+            if seen >= 25 and sum(x[1] for x in week) < .1 * seen:
+                bots.setdefault(country, [0] * KEEP_DAYS)[i] = v[i][0]
+                if i == KEEP_DAYS - 1:
+                    now.append(country)
+    return [sum(x) for x in zip(*bots.values())] or [0] * KEEP_DAYS, bots, now
 
 
 def col_ga4(s):
@@ -247,6 +320,9 @@ def col_ga4(s):
         if channel == "Organic Search":
             org[d] = int(v)
     r = {"end": end.isoformat(), "org": daily_series(org, end), "tot": daily_series(tot, end), "f": {}}
+    bots, by_country, r["bots"] = split_bots(n.api(f"{GA}/{pid}:runReport", h, {"dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}], "limit": "100000", "dimensions": [{"name": "date"}, {"name": "country"}],
+                                                                             "metrics": [{"name": "sessions"}, {"name": "engagedSessions"}]}, timeout=60), end)
+    r["ppl"] = [max(0, a - b) for a, b in zip(r["tot"], bots)]
     for f in WINDOWS:
         at, an = n.span(f, end)
         per = [{"startDate": p[0].isoformat(), "endDate": p[1].isoformat()} for p in (at, an)]
@@ -274,22 +350,26 @@ def col_ga4(s):
         for (k, which), v in rows(rs[0]):
             y, i = pa.setdefault(k, [0, 0, 0, 0]), which == "date_range_1"
             y[i], y[2 + i] = int(v[0]), int(v[1])
-        # many visits that do not read, scroll or click: almost always a bot
-        robot = [{k: y[i] for k, y in pa.items() if y[i] >= 100 and y[2 + i] < .1 * y[i]} for i in (0, 1)]
+        robot = {k: sum(n.cut(v, f, end)) for k, v in by_country.items()}
         totals = {("an" if ds[0] == "date_range_1" else "at"): v for ds, v in rows(rs[4])}
         total = lambda m, p: sum(v for d, v in m.items() if p[0].isoformat() <= d <= p[1].isoformat())
         r["f"][f] = {"channels": sorted(([k, total(m, at), total(m, an)] for k, m in channels.items() if total(m, at) or total(m, an)), key=lambda x: -x[1])[:9],
                           "country": [[k, y[0], y[1], round(100 * y[2] / y[0]) if y[0] else 0] for k, y in sorted(pa.items(), key=lambda z: -z[1][0])[:8]],
-                          "robots": [sum(robot[0].values()), sum(robot[1].values()), sorted(robot[0], key=lambda k: -robot[0][k])[:3]], "devices": pair(rs[1], 4), "ai": pair(rs[2], 6), "pgs": sorted(([k, *v] for k, v in pgs.items()), key=lambda x: -x[1])[:10], "totals": totals}
+                          "robots": [k for k in sorted(robot, key=lambda k: -robot[k]) if robot[k]][:3], "devices": pair(rs[1], 4), "ai": pair(rs[2], 6), "pgs": sorted(([k, *v] for k, v in pgs.items()), key=lambda x: -x[1])[:10], "totals": totals}
     # by hour, in the property's time zone: becomes the curve of the day
-    report = n.api(f"{GA}/{pid}:runReport", h, {"dateRanges": [{"startDate": "3daysAgo", "endDate": "today"}], "dimensions": [{"name": "dateHour"}], "metrics": [{"name": "activeUsers"}], "limit": "200"}, timeout=40)
+    report = n.api(f"{GA}/{pid}:runReport", h, {"dateRanges": [{"startDate": "3daysAgo", "endDate": "today"}], "dimensions": [{"name": "dateHour"}, {"name": "country"}], "metrics": [{"name": "activeUsers"}], "limit": "50000"}, timeout=40)
     tz = ZoneInfo((report.get("metadata") or {}).get("timeZone") or "UTC")
-    r["hours"] = sorted([int(datetime.strptime(k[0], "%Y%m%d%H").replace(tzinfo=tz).timestamp()), int(v[0])] for k, v in rows(report) if k[0].isdigit())
+    hours = {}
+    for (k, country), (v,) in rows(report):
+        if k.isdigit() and country not in r["bots"]:
+            t = int(datetime.strptime(k, "%Y%m%d%H").replace(tzinfo=tz).timestamp())
+            hours[t] = hours.get(t, 0) + int(v)
+    r["hours"] = sorted([t, v] for t, v in hours.items())
     return r
 
 
 def collect_live():
-    """Visitors over the last 30 minutes."""
+    """People over the last 30 minutes. The countries that look like bots (see split_bots) are counted apart."""
     if not google_h():
         return
     discover()
@@ -300,12 +380,16 @@ def collect_live():
         except NotConnected:
             return
         u = f"{GA}/{pid}:runRealtimeReport"
-        mins = rows(n.api(u, h, {"dimensions": [{"name": "minutesAgo"}], "metrics": [{"name": "activeUsers"}]}))
+        mins = rows(n.api(u, h, {"dimensions": [{"name": "minutesAgo"}, {"name": "country"}], "metrics": [{"name": "activeUsers"}], "limit": "5000"}))
         pgs = rows(n.api(u, h, {"dimensions": [{"name": "unifiedScreenName"}], "metrics": [{"name": "activeUsers"}], "limit": "8", "orderBys": [{"metric": {"metricName": "activeUsers"}, "desc": True}]}))
-        country = rows(n.api(u, h, {"dimensions": [{"name": "country"}], "metrics": [{"name": "activeUsers"}], "limit": "8", "orderBys": [{"metric": {"metricName": "activeUsers"}, "desc": True}]}))
+        country = rows(n.api(u, h, {"dimensions": [{"name": "country"}], "metrics": [{"name": "activeUsers"}], "limit": "250", "orderBys": [{"metric": {"metricName": "activeUsers"}, "desc": True}]}))
         tot = rows(n.api(u, h, {"metrics": [{"name": "activeUsers"}]}))
-        m = {int(k[0]): int(v[0]) for k, v in mins}
-        x = {"t": time.time(), "n": int(tot[0][1][0]) if tot else 0, "min": [m.get(i, 0) for i in range(29, -1, -1)], "pgs": [[k[0], int(v[0])] for k, v in pgs], "country": [[k[0], int(v[0])] for k, v in country]}
+        flagged, m = (d(s["id"], "ga4") or {}).get("bots", []), {}
+        for (i, c), (v,) in mins:
+            if c not in flagged:
+                m[int(i)] = m.get(int(i), 0) + int(v)
+        bots = sum(int(v[0]) for k, v in country if k[0] in flagged)
+        x = {"t": time.time(), "n": max(0, int(tot[0][1][0]) - bots) if tot else 0, "bots": bots, "min": [m.get(i, 0) for i in range(29, -1, -1)], "pgs": [[k[0], int(v[0])] for k, v in pgs]}
         with n.lock:
             live[s["id"]] = x
     with cf.ThreadPoolExecutor(4) as ex:
@@ -332,6 +416,8 @@ def col_raptive(s):
     ls = {(l.get("date") or l["startDate"])[:10]: l for l in ls}
     r = {"end": end.isoformat(), "g": [round(v, 2) for v in daily_series({d: l.get("earnings") or 0 for d, l in ls.items()}, end)],
          "pv": daily_series({d: l.get("pageviews") or 0 for d, l in ls.items()}, end), "f": {}}
+    was = d(s["id"], "raptive") or {}
+    r["closed"] = time.time() if was and was["end"] != r["end"] else was.get("closed")  # when the last day showed up
 
     def cut(f, route, name, m, **k):
         """One breakdown of revenue. A route this site does not have returns an empty list."""
@@ -347,9 +433,10 @@ def col_raptive(s):
             v = [{**x, "rpm": x.get("ecpm")} for x in v.get("all") or []]
         out = [[next((str(x[c]) for c in name if x.get(c)), "others"), round(x.get("earnings") or 0, 2), round(x.get("rpm") or x.get("pageRpm") or 0, 2), x.get("pageviews") or 0] for x in v if isinstance(x, dict)]
         return sorted((x for x in out if x[1] > 0), key=lambda x: -x[1])[:m]
-    routes = {"pgs": ("pages/performance", ("pageUrl",), 10, {"sort": "-earnings", "page[size]": 10}), "devices": ("devices/performance", ("type",), 4, {}),
+    # 500 pages is the most one request returns, and practically all the revenue
+    routes = {"pgs": ("pages/performance", ("pageUrl",), 500, {"sort": "-earnings", "page[size]": 500}), "devices": ("devices/performance", ("type",), 4, {}),
              "traffic": ("traffic-sources/performance", ("trafficSource", "source", "name"), 7, {}), "country": ("countries/performance", ("country", "countryName", "countryCode", "name"), 7, {"sort": "-earnings", "page[size]": 10}),
-             "cat": ("categories/performance", ("category", "categoryName", "name"), 7, {"sort": "-earnings", "page[size]": 10}), "ad_units": ("ad-units/performance", ("adUnit",), 7, {})}
+             "ad_units": ("ad-units/performance", ("adUnit",), 7, {})}
     with cf.ThreadPoolExecutor(4) as ex:
         fs = {(f, k): ex.submit(cut, f, route, name, m, **p) for f in WINDOWS for k, (route, name, m, p) in routes.items()}
         for (f, k), x in fs.items():
@@ -423,6 +510,37 @@ def col_posts(s):
             n.log("feed", u, repr(e))
     return {"day": date.today().isoformat(), "days": days if remaining is not None else None, "remaining": remaining, "translated": translated,
             "posts": [{"t": t, "title": title, "url": u} for u, (t, title) in sorted(items.items(), key=lambda x: -x[1][0])][:70]}
+
+
+def col_pages(s):
+    """Title, date and topic of the pages that earn, read from the pages themselves: a few at a time, each one only once."""
+    r = d(s["id"], "raptive")
+    if not r:
+        raise NotConnected("no-revenue")
+    f = n.STATE / f"pages-{s['id']}.json"
+    known = details.setdefault(s["id"], n.read_json(f, {}))
+    earned = {}
+    for x in r["f"].values():
+        for path, v, *_ in x.get("pgs", []):
+            earned[path] = max(v, earned.get(path, 0))
+    unread = [p for p in sorted(earned, key=lambda p: -earned[p]) if p not in known and p.startswith("/")]
+
+    def read(p):
+        try:
+            h = download(f"https://{s['domain']}{urllib.parse.quote(p, safe='/%-_.~')}")
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):  # gone: nothing more to learn from it
+                known[p] = [0, "", ""]
+            return
+        except Exception as e:
+            return n.log("page", s["id"], repr(e))
+        at = lambda k: (m := re.search(rf'<meta[^>]+property="{k}"\s+content="([^"]*)"', h)) and unescape(m[1])
+        t = at("article:published_time")
+        known[p] = [int(n.epoch(t)) if t else 0, re.split(r" [-|–] (?=[^-|–]*$)", at("og:title") or "")[0], at("article:section") or ""]
+    with cf.ThreadPoolExecutor(3) as ex:
+        list(ex.map(read, unread[:60]))
+    n.write_json(f, known)
+    return {"remaining": sum(p not in known for p in unread)}
 
 
 class Mcp:
@@ -532,8 +650,8 @@ def col_index(s):
 
 
 SOURCES = {"posts": (col_posts, 600), "schedule": (col_schedule, 600), "gsc": (col_gsc, 3600), "recent": (col_recent, 1200), "ga4": (col_ga4, 1800),
-          "raptive": (col_raptive, 3600), "index": (col_index, 1800), "audit": (col_audit, 6 * 3600)}
-CONNECTION = {"google", "gsc-access", "ga4-access", "raptive", "raptive-access", "mcp"}
+          "raptive": (col_raptive, 3600), "bing": (col_bing, 3 * 3600), "index": (col_index, 1800), "audit": (col_audit, 6 * 3600), "pages": (col_pages, 600)}  # the slowest one last
+CONNECTION = {"google", "gsc-access", "ga4-access", "raptive", "raptive-access", "mcp", "bing", "bing-access"}
 
 
 def one_site(s):
@@ -610,9 +728,42 @@ def month_pace(v, end):
 def load():
     x = n.read_json(n.STATE / "seo.json", {})
     data.update(x.get("data", {}))
-    for sources in data.values():  # a period added by an update is read right away
-        for r in sources.values():
-            if "f" in (r.get("d") or {}) and set(WINDOWS) - set(r["d"]["f"]):
+    for sources in data.values():  # what an update added is read right away
+        for name, r in sources.items():
+            y = r.get("d") or {}
+            if "f" in y and set(WINDOWS) - set(y["f"]) or name == "raptive" and y and "closed" not in y:
                 r["t"] = 0
+            if name == "ga4" and y and "ppl" not in y:
+                r.update(t=0, d=None)
+    for f in n.STATE.glob("pages-*.json"):
+        details[f.stem.removeprefix("pages-")] = n.read_json(f, {})
     inspected.update(x.get("inspected", {}))
     found.update(x.get("found", {}))
+
+
+# ── what each post earned ───────────────────────────────────────
+AGES = ((30, "Up to 30 days"), (180, "1 to 6 months"), (365, "6 to 12 months"), (1095, "1 to 3 years"), (0, "Over 3 years"))
+
+
+def earners(sid, w):
+    """Posts that earned in a period, the best first: [{path, title, topic, t, usd, views}]. The home page and lists are left out once they are known."""
+    r, known, out = d(sid, "raptive"), details.get(sid, {}), []
+    for path, v, _, views in (r["f"].get(w) or {}).get("pgs", []):
+        t, title, topic = known.get(path, (None, "", ""))
+        if path != "/" and t != 0:
+            out.append({"path": path, "title": title, "topic": topic, "t": t, "usd": v, "views": views})
+    return out
+
+
+def age(t, end):
+    """Position in AGES of something published at `t`."""
+    k = (end - date.fromtimestamp(t)).days
+    return next((i for i, (lim, _) in enumerate(AGES) if k < lim), len(AGES) - 1)
+
+
+def hour_by_hour(points, settling):
+    """(today, yesterday) by hour of the day. The latest hours, still being counted, are left out."""
+    z, by = int(n.midnight()), {x[0]: x[1] for x in points}
+    now, before = [by.get(z + 3600 * i) for i in range(24)], [by.get(z - 86400 + 3600 * i, 0) for i in range(24)]
+    last = max((i for i, v in enumerate(now) if v is not None), default=-1)
+    return [v or 0 for v in now[:max(0, last + 1 - settling)]], before
