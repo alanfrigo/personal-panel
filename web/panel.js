@@ -346,7 +346,7 @@
   }
   function goToHash() {
     const id = decodeURIComponent(location.hash.slice(1)), t = sheetTemplate(id);
-    if (t) { if (!sheet.open) opener = document.activeElement; openId = id; fill(t); if (!sheet.open) sheet.showModal(); sheet.focus({ preventScroll: true }); sheet.scrollTop = 0; sheet.setAttribute('aria-label', $('h2', sheet)?.textContent || ''); return; }
+    if (t) { openId = id; fill(t); if (!sheet.open) sheet.showModal(); sheet.focus({ preventScroll: true }); sheet.scrollTop = 0; sheet.setAttribute('aria-label', $('h2', sheet)?.textContent || ''); return; }
     if (sheet.open) sheet.close();
     const e = id && (document.getElementById(id) || $(`section[id^="${CSS.escape(id)}-"]`));
     if (e) {
@@ -355,7 +355,7 @@
       e.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' }); e.classList.add('blink'); setTimeout(() => e.classList.remove('blink'), 1700);
     }
   }
-  sheet.addEventListener('close', () => { const from = opener?.matches?.('a') && opener.isConnected ? opener : document.querySelector(`a[href$="#${CSS.escape(openId || '')}"]`); from?.focus({ preventScroll: true }); openId = null; if (sheetTemplate(decodeURIComponent(location.hash.slice(1)))) history.replaceState(null, '', location.pathname + location.search); });
+  sheet.addEventListener('close', () => { if (opener?.isConnected) opener.focus({ preventScroll: true }); openId = null; if (sheetTemplate(decodeURIComponent(location.hash.slice(1)))) history.replaceState(null, '', location.pathname + location.search); });
   for (const d of [sheet, search]) d.addEventListener('click', (e) => { if (e.target === d) { const r = d.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close(); } });
   addEventListener('hashchange', goToHash);
   document.addEventListener('click', (e) => {
@@ -364,6 +364,7 @@
     if (b) { const k = b.parentElement.dataset.op; chosen[k] = b.dataset.v; if (k in visit) { delete visit[k]; const u = new URL(location); u.searchParams.delete(k); history.replaceState(null, '', u); } store.set('panel-choices', { ...chosen, day: undefined }); applyChoices(); // the calendar always opens on today
       $$('figure.g').forEach((f) => data(f).g.days && draw(f)); return; }
     const a = e.target.closest?.('a[href*="#"]');
+    if (a?.hash && !sheet.contains(a)) opener = a; // focus goes back to it when the sheet closes
     if (a && a.pathname === location.pathname && a.hash === location.hash && a.hash) { e.preventDefault(); goToHash(); }
   });
 
