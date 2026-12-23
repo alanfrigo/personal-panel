@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import ai
+import github
 import infra
 import core as n
 from i18n import LANG, T
@@ -35,7 +36,7 @@ def cwd(p):
 
 
 def session(heading, where="", active=False, t=None, **k):
-    return {"heading": heading, "where": where, "active": active, "t": t, **k}
+    return {"heading": ai.short_title(heading) or where, "where": where, "active": active, "t": t, **k}
 
 
 def from_log(ident):
@@ -68,7 +69,7 @@ def ag_codex(ps):
                        "select id,title,name,updated_at,tokens_used,model,created_at from threads where cwd=? and archived=0 order by updated_at desc limit 1", (c,))
         x = r[0] if r else {}
         t = x.get("updated_at")
-        out.append(session(x.get("name") or x.get("title") or ai.folder_label(c), ai.folder_label(c), bool(t and time.time() - t < 60), t,
+        out.append(session(ai.short_title(x.get("name") or x.get("title")) or ai.folder_label(c), ai.folder_label(c), bool(t and time.time() - t < 60), t,
                         tk=x.get("tokens_used"), m=x.get("model"), start=x.get("created_at")))
     return {"sessions": out, "on": bool(out)}
 
@@ -221,6 +222,22 @@ def occurrences(a, until):
                 if t > a["next_at"]:
                     out.append(t)
     return [t for t in sorted(out) if time.time() < t <= until]
+
+
+PR_REF = re.compile(r"github\.com/[\w.-]+/([\w.-]+)/pull/(\d+)|([\w.-]+)(?:\s+PR\s*#?|#)(\d+)\b", re.I)
+
+
+def over(i):
+    """Whether every PR an item is about was already merged or closed. Only the open ones are known, so any doubt means no."""
+    gh = github.data
+    if gh.get("error") or (gh.get("t") or 0) < max(i["start"] or 0, time.time() - 3600):
+        return False
+    found = [(a or c, int(b or d)) for a, b, c, d in PR_REF.findall(i["title"])]
+    for name, number in found:
+        rs = [r for r in gh["repos"] if r["name"].lower() == name.lower()]
+        if len(rs) != 1 or rs[0]["n_prs"] > len(rs[0]["prs"]) or any(p["number"] == number for p in rs[0]["prs"]):
+            return False
+    return bool(found) and not re.search(r"\bPR\b|#\d", PR_REF.sub("", i["title"]), re.I)
 
 
 STATES = {"planned": T("planned"), "working": T("in progress"), "waiting": T("waiting"), "needs_you": T("needs you"), "done": T("done"), "canceled": T("canceled")}

@@ -777,6 +777,8 @@ def activity_strip(name, w, cell, cls=""):
 def page_agents():
     at = [(a, x) for a in ag.roster for x in a["sessions"] if x["active"]]
     prec, tr, expected = ([i for i in ag.items if i["st"] in st] for st in (("needs_you",), ("working",), ("waiting", "planned")))
+    closed = [i for i in tr if ag.over(i)]
+    tr = [i for i in tr if i not in closed]
     headline = (f"<b>{NUMBERS.get(len(at), len(at))}</b> {T("{} now", T('session working') if len(at) == 1 else T('sessions working'))}" if at else f"{T("All agents")} <b>{T("idle")}</b>")
     ap = []
     if prec:
@@ -809,14 +811,15 @@ def page_agents():
     def history(i):
         return f'<h3>{T("History")}</h3><ol class="feed hist">' + "".join(f'<li{" class=me" if q == T("You") else ""}><time>{n.when(t)}</time><i></i><div><p>{e(q)} {o}</p>{f"<small>{e(x)}</small>" if x else ""}</div></li>' for t, q, o, x in i["hist"]) + "</ol>" if i["hist"] else ""
 
-    def card(i):
+    def card(i, mark=""):
         note = f'<p>{e(i["note"][:300])}{"…" if len(i["note"]) > 300 else ""}</p>' if i["note"] else ""
         ident = f"item-{i['number']}-{n.slug(i['bot'])}"
         m = sheet_template(ident, i["title"], e(i["bot"]), f'{f"<h3>{T("Status")}</h3><p>{e(i["note"])}</p>" if i["note"] else ""}{f"<h3>{T("Done when")}</h3><p>{e(i["goal"])}</p>" if i["goal"] else ""}{history(i)}', "agents")
-        return f'<li><strong>{sheet(ident, i["title"])}</strong>{note}<small>{e(i["bot"])} · {T("planned ") if i["st"] == "planned" else ""}{time_ago(i["end"] or i["t"])}</small>{m}</li>'
+        return f'<li><strong>{sheet(ident, i["title"])}</strong>{mark or note}<small>{e(i["bot"])} · {T("planned ") if i["st"] == "planned" else ""}{time_ago(i["end"] or i["t"])}</small>{m}</li>'
     fe = sorted((i for i in ag.items if i["st"] == "done"), key=lambda i: -(i["end"] or i["t"]))[:8]
-    col = lambda t, ls, k, vz: f'<div class="col {k}"><h3>{t} <b>{len(ls)}</b></h3>{f"<ul>{"".join(card(i) for i in ls)}</ul>" if ls else empty(vz)}</div>'
-    body += block(T("Bot queue"), f'<div class="cols">{col(T("Needs you"), prec, "expected", "") if prec else ""}{col(T("In progress"), tr, "tra", T("Nothing in progress."))}{col(T("Waiting"), expected, "", T("Nothing waiting."))}{col(T("Recently done"), fe, "", T("Nothing done yet."))}</div>', "l8", T("What the Orca bots opened. Waiting means another bot, a time or an event"), ident="queue")
+    left_over = f'<ul class="over">{"".join(card(i, badge("off", T("PR already closed"))) for i in closed)}</ul>' if closed else ""
+    col = lambda t, ls, k, vz, more="": f'<div class="col {k}"><h3>{t} <b>{len(ls)}</b></h3>{f"<ul>{"".join(card(i) for i in ls)}</ul>" if ls else empty(vz)}{more}</div>'
+    body += block(T("Bot queue"), f'<div class="cols">{col(T("Needs you"), prec, "expected", "") if prec else ""}{col(T("In progress"), tr, "tra", T("Nothing in progress."), left_over)}{col(T("Waiting"), expected, "", T("Nothing waiting."))}{col(T("Recently done"), fe, "", T("Nothing done yet."))}</div>', "l8", T("What the Orca bots opened. Waiting means another bot, a time or an event"), ident="queue")
     lin = "".join(f'<li><time>{n.when(a["next_at"])}</time><div><strong>{e(a["name"])}</strong><small>{e(a["recurrence"])}{f" · {e(a["bot"])}" if a["bot"] else ""}</small></div></li>' for a in ag.automations if a["on"] and a["next_at"])
     evt = "".join(f'<li><time>{T("event")}</time><div><strong>{e(a["name"])}</strong><small>{e(a["recurrence"])} · {e(a["bot"])}{f" {T("· last {}", n.when(a["last"]))}" if a["last"] else ""}</small></div></li>' for a in ag.automations if a["on"] and not a["next_at"])
     body += block(T("Scheduled automations"), f'<ol class="schedule">{lin}{evt}</ol>' if lin or evt else empty(T("No automation enabled.")), "l4 scroll follow", T("{} in Orca", len(ag.automations)), ident="automations")

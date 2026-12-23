@@ -440,6 +440,15 @@ def covered(t):
     return first is not None and first <= t >= time.time() - KEPT
 
 
+def short_title(t):
+    """A session title on one line. Tools without titles store the whole first message, which for an Orca worker starts with pages of instructions."""
+    t = t or ""
+    if t.lstrip().startswith("You are working inside Orca"):
+        t = t.partition("=== TASK ===")[2]
+    t = n.strip_md(next((l for l in t.splitlines() if l.strip()), "")[:400])
+    return t if len(t) <= 90 else t[:90].rsplit(" ", 1)[0].rstrip(",;:. ") + "…"
+
+
 bot_names = {}  # folder -> name, filled in by the agents module
 
 
@@ -505,7 +514,7 @@ def collect_usage():
             s = by_file.pop(f)
             parent.update(tk=parent["tk"] + s["tk"], out=parent["out"] + s["out"], n=parent["n"] + s["n"], subs=parent["subs"] + 1 + s["subs"],
                        end=max(parent["end"], s["end"]), b=union(parent["b"], s["b"]), m=union(parent["m"], s["m"]))
-    ss = [{"tool": s["tool"], "id": s["id"], "title": s["title"], "where": folder_label(s["cwd"]), "start": s["start"], "end": s["end"], "n": s["n"],
+    ss = [{"tool": s["tool"], "id": s["id"], "title": short_title(s["title"]), "where": folder_label(s["cwd"]), "start": s["start"], "end": s["end"], "n": s["n"],
            "tk": s["tk"], "out": s["out"], "subs": s["subs"], "m": max(ms, key=lambda k: ms[k][1]), "_b": s["b"], "ms": ms} for s in by_file.values() for ms in (by_model(s["m"]),)]
     g = counters.setdefault("g", {})
     totals_only = {}
@@ -521,7 +530,7 @@ def collect_usage():
             merge(pj.setdefault((tool, folder_label(cwd)), {}), int(b), v)
             merge(ml.setdefault((tool, model or "?"), {}), int(b), v)
         if tot and t:
-            s = totals_only.setdefault((tool, k.split("/")[0]), {"tool": tool, "id": k.split("/")[0], "title": title or "", "where": folder_label(cwd), "start": start,
+            s = totals_only.setdefault((tool, k.split("/")[0]), {"tool": tool, "id": k.split("/")[0], "title": short_title(title), "where": folder_label(cwd), "start": start,
                                                           "end": t, "n": 0, "tk": 0, "out": 0, "subs": 0, "m": model, "largest": 0, "b": {}, "ms": {}})
             s.update(n=s["n"] + ch, tk=s["tk"] + tot, out=s["out"] + out, end=max(s["end"], t))
             merge(s["ms"], model or "?", [ch, tot, out, cache])

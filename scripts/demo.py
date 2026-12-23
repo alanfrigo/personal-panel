@@ -159,6 +159,7 @@ def item(num, bot, title, st, start, goal, note=None, question=None):
 
 item(31, "Release Manager", "Ship 2.4 to production", "needs_you", 5 * HOUR, "Version 2.4 is live and the smoke tests pass.", "Staging is green, 212 tests passed.", "Ship tonight or wait for Monday?")
 item(30, "Content Editor", "Refresh the autumn hiking guides", "working", 3 * HOUR, "Twelve guides reviewed with current opening dates.", "8 of 12 done.")
+item(25, "Bug Triage", "Review trail-notes PR 198", "working", 30 * HOUR, "Every comment is answered.")
 item(29, "Bug Triage", "Group the duplicate map reports", "waiting", 9 * HOUR, "One issue per real problem.", "Waiting for the next crash report.")
 item(28, "Night Watch", "Rotate the old backups", "planned", 20 * HOUR, "Only the last 30 days are kept.")
 item(27, "Bug Triage", "Checkout fails with two coupons", "done", 26 * HOUR, "The total is right with any mix of coupons.", "Fixed in PR 118.")

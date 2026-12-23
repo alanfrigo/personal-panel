@@ -37,7 +37,7 @@ The **collector** (Python, standard library plus `cryptography`) gathers the dat
 | | tokens by tool, project and model | logs in `~/.claude`, `~/.omp`, `~/.codex`, `~/.hermes` | 30 s |
 | | 9router: use by model, client and connection | `~/.9router/db/data.sqlite`, only the requests since the last reading | 30 s |
 | `agents.py` | open sessions | processes and files of each agent | 10 s |
-| | Orca queue, bots and automations | `~/.orca` | 30 s |
+| | Orca queue, bots and automations; an item about a PR that is no longer open on GitHub is not counted as in progress | `~/.orca` | 30 s |
 | | installed versions | `--version` and the npm registry | 6 h |
 | `infra.py` | sites | one full visit to each | 1 min |
 | | domain expiry | RDAP, from the official registry in IANA's list | 6 h |
