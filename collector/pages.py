@@ -1,4 +1,4 @@
-"""The six pages of the dashboard. Only HTML is built here: the data comes ready from the collectors."""
+"""The seven pages of the dashboard. Only HTML is built here: the data comes ready from the collectors."""
 import collections
 import hashlib
 import re
@@ -14,6 +14,7 @@ import ai
 import infra
 import core as n
 from i18n import L, T
+import projects as pj
 import seo
 from ui import (bars, block, delta, iso_day, e, badge, strip, sheet, external, chart, clock, ic, legend, meter, sheet_template, choices, time_ago, countdown, table, empty, day_label)
 
@@ -184,6 +185,11 @@ def pending():
         not_indexed = [x for x in (p or {}).get("posts", []) if 2 * 86400 < now - x["t"] < 7 * 86400 and seo.inspected.get(x["url"]) and not seo.inspected[x["url"]]["ok"]]
         if not_indexed:
             add(1, "seo", T("{} from Google after 2 days", n.plural(len(not_indexed), T('post still missing'), T('posts still missing'))), f"/seo#publishing-{s['id']}", not_indexed[0]["title"])
+    for k, p in pj.data.items():
+        if p["error"]:
+            add(1, "projects", f"{p['name']}: {L(p['error'])}", f"/projects?project={k}", T("Last reading {}. The dashboard retries on its own", n.ago(p["t"])) if p.get("t") else T("The dashboard retries on its own"))
+        elif p.get("warning") and now - p["remote_ok"] > 86400:
+            add(1, "projects", f"{p['name']}: {L(p['warning'])}", f"/projects?project={k}", T("Last answer {}", n.ago(p["remote_ok"])))
     P.sort(key=lambda p: p["g"])
     return P
 
@@ -467,6 +473,7 @@ def today():
     li = "".join(f'<li data-area="{p["a"]}" class="g{p["g"]}"><a href="{p["h"]}"><span class="sel">{ic("warn" if p["g"] else "clock" if p["a"] == "calendar" else "crit")}</span><span><strong>{e(p["t"])}</strong>{f"<small>{e(p["detail"])}</small>" if p["detail"] else ""}</span>{ic("ir")}</a></li>' for p in ps)
     todo = f'<ul class="tasks">{li}</ul>' if li else ""
     pcs = [calendar_tile()] if agenda.configured() else []
+    pcs += [project_tile(k, p) for k, p in pj.data.items() if p.get("entries")]
     # plans
     cs = sorted(ai.accounts.items(), key=lambda kc: -(tightest(kc[1]) or {"p": -1})["p"])
     pcs.append(tile("ai", T("What is left in your plans"), "/ai", f'<ul class="tanks">{"".join(tank(k, c) for k, c in cs)}</ul>' if cs else empty(T("No account connected.")), "p-ai"))
@@ -1217,4 +1224,196 @@ def page_seo():
     return f'<div class="screen" data-area="seo"><header class="hero"><div class="speech">{fr}</div>{f"<div class=side>{hz}</div>" if hz else ""}</header><div class="cmd">{side}</div>{cont}</div>'
 
 
-PAGES = {"today": today, "ai": page_ai, "agents": page_agents, "infra": page_infra, "code": page_code, "seo": page_seo}
+# ── projects ────────────────────────────────────────────────────
+UNITS = {"gdd": T("documents"), "adr": T("decisions"), "asset": T("assets"), "story": T("stories"), "criterion": T("criteria"), "task": T("tasks"), "issue": T("issues")}
+STORY = {"done": T("done#2"), "doing": T("in progress"), "ready": T("to do"), "blocked": T("blocked#2")}
+BOAT = ('<svg viewBox="0 0 22 17" shape-rendering="crispEdges" aria-hidden="true"><path fill="var(--boat, #ff6b57)" d="M1 9h20v2h-1v2h-1v2H4v-2H3v-2H1z"/><path fill="#fff4dc" d="M5 5h10v4H5zM2 9h19v1H2z"/><path fill="#17324a" d="M6 6h2v2H6zM9 6h2v2H9zM12 6h2v2h-2zM16 2h2v7h-2z"/>'
+        '<path fill="#ffc53d" d="M16 3h2v2h-2z"/><path fill="#fff4dc" opacity=".55" d="M18 0h2v1h-2zM20 1h2v1h-2z"/></svg>')
+
+
+def pct(v):
+    return f"{n.thousands(v, 0 if v == int(v) else 1)}%"
+
+
+def split_label(t):
+    """'Design (approved documents)' -> name and detail."""
+    m = re.fullmatch(r"(.+?)\s*\((.+)\)", t)
+    return (m[1], m[2]) if m else (t, "")
+
+
+def inline(t):
+    """The little markdown a changelog item uses: code, bold and links (only their text)."""
+    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", e(t))
+    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", re.sub(r"`([^`]+)`", r"<code>\1</code>", t))
+
+
+def art(x, alt="", cls="", lazy=True):
+    return f'<img class="{cls}" src="{e(x["url"])}" alt="{e(alt)}"{f" width={x["w"]} height={x["h"]}" if x["w"] else ""}{" loading=lazy" if lazy else ""} decoding="async">'
+
+
+def crisp(x):
+    """Small pictures are taken as pixel art: enlarged with hard edges."""
+    return "crisp" if 0 < x["w"] <= 1400 else ""
+
+
+def scenery(p):
+    """The cover: by day or by night, as outside."""
+    x = (p.get("cover_night") if not 6 <= datetime.now().hour < 18 else None) or p.get("cover")
+    if not x:
+        return ""
+    return f'<div class="scenery" aria-hidden="true">{art(x, cls=crisp(x), lazy=False)}</div>'
+
+
+def route(p):
+    """Every stage up to the target: (name, milestone or None)."""
+    b, ms, names = p["entries"][0]["progress"], p["milestones"], p["names"]
+    out = [(m["name"], m) for m in ms] + [(x, None) for x in names]
+    out += [("", None)] * (b["phases"] - len(out))
+    if b["target"] and out and not out[-1][0]:
+        out[-1] = (b["target"], None)
+    return [(name or T("Stage {}", i + 1), m) for i, (name, m) in enumerate(out)]
+
+
+def met(m):
+    return sum(c[0] for c in m["criteria"])
+
+
+def current_stage(p):
+    """Position in the route of the milestone being worked on."""
+    r, now = route(p), p["entries"][0]["progress"]["milestone"]
+    return next((i for i, (_, m) in enumerate(r) if m and m["id"] == now), next((i for i, (_, m) in enumerate(r) if not m or met(m) < len(m["criteria"])), len(r) - 1))
+
+
+def code_line(b):
+    """How much of the code is ready, always said next to the total."""
+    a = next((a for a in b["areas"] if a["id"] == "code"), None)
+    return T("Code: {}, {} of {} {}.", pct(a["percent"]), n.thousands(a["done"]), n.thousands(a["total"]), UNITS.get(a["unit"], a["unit"])) if a else ""
+
+
+def moved(p):
+    """Change since the previous measured entry."""
+    h = p["history"]
+    v = round(h[-1][1] - h[-2][1], 1) if len(h) > 1 else None
+    return "" if v is None else f'<span class="step">{ic("up" if v > 0 else "down" if v < 0 else "equal")}{T("{} points", n.thousands(abs(v), 1)) if v else T("no change")}</span>'
+
+
+def decks(b):
+    """One deck per area: height is its weight, the filled length is what is ready. The filled surface is the total."""
+    li = ""
+    for a in b["areas"]:
+        name, detail = split_label(a["label"])
+        count = T("{} of {} {}", n.thousands(a["done"]), n.thousands(a["total"]), UNITS.get(a["unit"], e(a["unit"]))) if a["total"] else ""
+        points = a["weight"] * a["percent"] / 100
+        li += (f'<li style="--w:{a["weight"]:g};--p:{a["percent"]:g}" data-d="{e(name)}{chr(10)}{e(first_up(detail))}{chr(10) if detail else ""}{T("Worth {} of 100 points, {} earned", f"{a["weight"]:g}", n.thousands(points, 1))}">'
+               f'<div class="deck-name"><strong>{e(name)}</strong><small>{count}</small></div><div class="hold"><i class="liquid"></i></div><b>{pct(a["percent"])}</b></li>')
+    return f'<ul class="decks">{li}</ul>'
+
+
+def voyage(p):
+    """The route to the target as a nautical chart. The boat only moves with criteria met."""
+    r, at = route(p), current_stage(p)
+    k = len(r)
+    xs, ys = [100 * (i + 1.05) / (k + .85) for i in range(k)], [66 if i % 2 else 30 for i in range(k)]
+    X, Y = [0, *xs], [62, *ys]
+    curve = lambda i: f"C{(X[i] + X[i + 1]) / 2:.2f} {Y[i]} {(X[i] + X[i + 1]) / 2:.2f} {Y[i + 1]} {X[i + 1]:.2f} {Y[i + 1]}"
+    line = f"M{X[0]} {Y[0]}" + "".join(curve(i) for i in range(k))
+    behind = f"M{X[0]} {Y[0]}" + "".join(curve(i) for i in range(at))
+    m = r[at][1]
+    f = met(m) / len(m["criteria"]) if m and m["criteria"] else 0
+    f = .24 + .2 * f  # always at sea, clear of the two stops
+    q, mid = 1 - f, (X[at] + X[at + 1]) / 2
+    bx = q ** 3 * X[at] + 3 * q * q * f * mid + 3 * q * f * f * mid + f ** 3 * X[at + 1]
+    by = (q ** 3 + 3 * q * q * f) * Y[at] + (3 * q * f * f + f ** 3) * Y[at + 1]
+    ports = ""
+    for i, (name, m) in enumerate(r):
+        full = m and m["criteria"] and met(m) == len(m["criteria"])
+        st = "done" if full else "now" if i == at else "ahead" if m else "far"
+        small = T("{} of {} criteria", met(m), len(m["criteria"])) if m else T("not detailed yet")
+        label = sheet(f"milestone-{p['id']}-{m['id']}", name) if m else f"<span>{e(name)}</span>"
+        ports += f'<li class="{st}" style="--x:{xs[i]:.2f};--y:{ys[i]}"><i>{ic("ok") if full else i + 1}</i><div>{label}<small>{small}</small></div>{f'<div class="here">{BOAT}</div>' if st == "now" else ""}</li>'
+    return (f'<div class="chart" style="--k:{k}"><svg class="course" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="{line}"/><path class="sailed" d="{behind}"/></svg>'
+            f'<div class="boat" style="--x:{bx:.2f};--y:{by:.1f}">{BOAT}</div><ol>{ports}</ol></div>')
+
+
+def milestone_sheet(p, m, i):
+    k = met(m)
+    li = "".join(f'<li class="{"yes" if ok else "no"}">{ic("ok" if ok else "off")}<span>{e(t)}</span></li>' for ok, t in m["criteria"])
+    return sheet_template(f"milestone-{p['id']}-{m['id']}", m["name"], T("Stage {} of {}, {} of {} criteria", i + 1, len(route(p)), k, len(m["criteria"])),
+                          (f'<p class="goal">{e(m["goal"])}</p>' if m["goal"] else "") + f'<h3>{T("To close this stage")}</h3><ul class="criteria">{li}</ul>', "projects")
+
+
+def story_field(p):
+    """Every story is one dot, grouped by the part of the game it builds."""
+    groups, sheets, tot = "", "", collections.Counter(i[0] for g in p["stories"] for i in g["items"])
+    order = list(STORY)
+    for g in sorted(p["stories"], key=lambda g: (-sum(i[0] == "done" for i in g["items"]) / len(g["items"]), -sum(i[0] == "doing" for i in g["items"]), -len(g["items"]))):
+        items = sorted(g["items"], key=lambda i: order.index(i[0]))
+        k = sum(i[0] == "done" for i in items)
+        ident = f"stories-{p['id']}-{g['id']}"
+        dots = "".join(f'<i class="{st}" data-d="{e(t)}{chr(10)}{STORY[st]}"></i>' for st, t in items)
+        groups += f'<li><div>{sheet(ident, g["name"])}<b>{k}<small>/{len(items)}</small></b></div><div class="dots" role="img" aria-label="{T("{} of {} {}", k, len(items), T("stories"))}">{dots}</div></li>'
+        rows = "".join(f'<li><i class="{st}"></i><span>{e(t)}</span>{"" if st == "ready" else f"<small>{STORY[st]}</small>"}</li>' for st, t in items)
+        sheets += sheet_template(ident, g["name"], T("{} of {} {}", k, len(items), T("stories")), (f'<p class="goal">{e(g["about"])}</p>' if g["about"] != g["name"] else "") + f'<ul class="story-list">{rows}</ul>', "projects")
+    key = "".join(f'<span><i class="{s}"></i>{n.thousands(tot[s])} {t}</span>' for s, t in STORY.items())
+    return block(T("{} stories to build", n.thousands(sum(tot.values()))) if tot["done"] < sum(tot.values()) else T("Every story built"), f'<p class="dot-key">{key}</p><ul class="field">{groups}</ul>{sheets}', "l12", T("One dot per story. It lights up when the story is done"))
+
+
+def ship_log(p):
+    out = ""
+    for i, x in enumerate(p["entries"][:30]):
+        d = date.fromisoformat(x["date"])
+        b = x["progress"]
+        body = "".join((f"<h4>{e(h)}</h4>" if h else "") + "<ul>" + "".join(f"<li>{inline(t)}</li>" for t in items) + "</ul>" for h, items in x["sections"])
+        out += f'<li><header><h3>{long_day(d)}{f" {d.year}" if d.year != date.today().year else ""}</h3>{f"<b>{pct(b["percent"])}</b>" if b else ""}</header>{body}</li>'
+    h = p["history"][-40:]
+    graph = chart("area", [{"n": T("Ready"), "c": "var(--c)", "v": [v for _, v in h]}], [n.short_date(date.fromisoformat(d)) for d, _ in h], "pct", T("Progress at each entry"), 170) if len(h) > 1 else ""
+    return block(T("Changelog"), f'<div>{graph}<ol class="log">{out}</ol></div>', "l5 scroll follow", T("What changed, in the project's own words"))
+
+
+def gallery(p):
+    if not p.get("gallery"):
+        return ""
+    li, sheets = "", ""
+    for i, x in enumerate(p["gallery"]):
+        name, ident = first_up(re.sub(r"[_-]+", " ", re.sub(r"[_-](?:x\d+|\d+x|L\d)$", "", x["name"]))), f"art-{p['id']}-{i + 1}"
+        li += f'<li><a href="#{ident}" aria-label="{e(name)}">{art(x, cls=crisp(x))}<span>{e(name)}</span></a></li>'
+        sheets += sheet_template(ident, name, f"{x['w']} × {x['h']} px" if x["w"] else "", f'<a class="picture" href="{e(x["url"])}" target="_blank" rel="noreferrer">{art(x, name, crisp(x))}</a><p class="detail mono">{e(x["path"])}</p>', "projects")
+    return block(T("Artwork"), f'<ul class="film">{li}</ul>{sheets}', "l12", T("Straight from the project folder. Click a picture to see it whole"))
+
+
+def project_view(p, menu):
+    if not p.get("entries"):
+        return f'<header class="hero"><div class="speech"><h1>{e(p["name"])}</h1><p>{e(L(p["error"])) + "." if p.get("error") else T("The first reading takes a few seconds.")}</p></div>{menu}</header>'
+    b, r, at = p["entries"][0]["progress"], route(p), current_stage(p)
+    back = scenery(p)
+    lead = " ".join(filter(None, [T("Next stop: {}.", e(r[at][0])) if r else "", code_line(b)]))
+    tag = " · ".join(filter(None, [e(L(b["stage"])), T("changelog of {}", n.short_date(date.fromisoformat(p["entries"][0]["date"])))]))
+    top = (f'<header class="hero{" art" if back else ""}">{back}<div class="speech"><p class="plate name"><strong>{e(p["name"])}</strong><span>{tag}</span></p><h1><b class="total">{pct(b["percent"])}</b> <b>{T("of the way to {}", e(b["target"])) if b["target"] else T("ready")}</b></h1>'
+           f'<p class="plate">{lead}</p></div>{menu}</header>')
+    notice = p["error"] or p.get("warning")
+    warn = f'<p class="notice">{badge("warn", L(notice))} {T("Showing the last reading, {}.", time_ago(p["t"]))}</p>' if notice else ""
+    made = block(T("Where the {} comes from", pct(b["percent"])), decks(b), "full l7", T("The height of each deck is how much it counts. The dark part is what is ready"), moved(p))
+    body = (f'<div class="grid">{made}{ship_log(p)}{block(T("The route to {}", e(b["target"])) if b["target"] else T("The route"), voyage(p), "l12 sea", T("The boat moves as criteria are met. Click a stop to see its list"), ident=f"route-{p["id"]}") if r else ""}'
+            f'{gallery(p)}{story_field(p) if p["stories"] else ""}</div>{"".join(milestone_sheet(p, m, i) for i, (_, m) in enumerate(r) if m)}')
+    return top + body.replace('<div class="grid">', f'<div class="grid">{warn}', 1)
+
+
+def page_projects():
+    ps = list(pj.data.items())
+    if not ps:
+        return screen("projects", "", T("No project followed"), f'{T("Add one with")} <code>panel project ~/my-game</code>.' if not pj.configured() else T("The first reading takes a few seconds."))
+    menu = f'<div class="side">{choices("project", [(k, p["name"]) for k, p in ps], T("Project"))}</div>' if len(ps) > 1 else ""
+    return '<div class="screen" data-area="projects">' + "".join(f'<div data-se="project={e(k)}"{" hidden" if i else ""}>{project_view(p, menu)}</div>' if menu else project_view(p, "") for i, (k, p) in enumerate(ps)) + "</div>"
+
+
+def project_tile(k, p):
+    b, r, at = p["entries"][0]["progress"], route(p), current_stage(p)
+    m = r[at][1] if r else None
+    stop = T("Next stop: {}.", e(r[at][0])) if r else ""
+    parts = "".join(f'<i style="--w:{a["weight"]:g};--p:{a["percent"]:g}" data-d="{e(split_label(a["label"])[0])}: {pct(a["percent"])}"></i>' for a in b["areas"])
+    return (f'<section class="p p-project" data-area="projects">{scenery(p)}<h2><a class="plate" href="/projects?project={e(k)}">{e(p["name"])}{ic("ir")}</a></h2>'
+            f'<div class="plate sum"><b>{pct(b["percent"])}</b><div><p>{T("of the way to {}", e(b["target"])) if b["target"] else T("ready")} {moved(p)}</p><p class="line">{stop}{f" {T("{} of {} criteria", met(m), len(m["criteria"]))}." if m else ""}</p><p class="line">{code_line(b)}</p></div>'
+            f'<div class="parts-bar" role="img" aria-label="{pct(b["percent"])}">{parts}</div></section>')
+
+
+PAGES = {"today": today, "ai": page_ai, "agents": page_agents, "infra": page_infra, "code": page_code, "projects": page_projects, "seo": page_seo}

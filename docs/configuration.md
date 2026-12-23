@@ -92,6 +92,17 @@ With the command, which asks for the link: `panel calendar Work`. **The link nev
 
 The order in the file decides how each calendar is drawn: filled, outlined, hatched. The same event on two calendars shows up once, with both names. Cancelled events and those you declined are left out.
 
+## Projects
+
+```toml
+[[projects]]
+id = "my-game"
+name = "My game"
+path = "~/my-game"
+```
+
+With the command: `panel project ~/my-game "My game"`. The changelog needs a progress block. The format, the cover, the gallery and the other options are in [Projects](projects.md).
+
 ## Code
 
 Nothing to configure. It uses the `gh` login and reads only the repositories of **organizations**; personal ones are left out on purpose. To change that, see `REPOS` in `collector/github.py`.

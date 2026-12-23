@@ -381,7 +381,7 @@
     const f = document.activeElement?.closest?.('figure.g');
     if (f && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) { const m = data(f); e.preventDefault(); return pointAt(f, e.key === 'Home' ? 0 : e.key === 'End' ? m.n - 1 : (m.i ?? m.n - 1) + (e.key === 'ArrowLeft' ? -1 : 1)); }
     if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.nodeName) || sheet.open || search.open) return;
-    if (e.key === '/') { e.preventDefault(); openSearch(); } else if (/^[1-6]$/.test(e.key)) $$('.desktop-navigation .nav-item')[e.key - 1]?.click();
+    if (e.key === '/') { e.preventDefault(); openSearch(); } else if (/^[1-7]$/.test(e.key)) $$('.desktop-navigation .nav-item')[e.key - 1]?.click();
   });
 
   // ── start ──

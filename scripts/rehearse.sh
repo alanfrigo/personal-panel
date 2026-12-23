@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs this copy of the dashboard on separate ports, with a copy of the state, and checks the six pages.
+# Runs this copy of the dashboard on separate ports, with a copy of the state, and checks the seven pages.
 # Does not touch the dashboard that is live.
 #   scripts/rehearse.sh          tests and exits (exit code 0 = passed)
 #   scripts/rehearse.sh --keep   keeps it running so you can look at it in the browser, until Ctrl+C
@@ -31,10 +31,10 @@ if [ "${1:-}" = --keep ]; then echo "Rehearsal at http://127.0.0.1:$GLANCE_PORT 
 sleep "${REHEARSE_SECONDS:-12}"  # time for the first real readings to reach the pages
 
 kill -0 "${PIDS[0]}" 2>/dev/null || fail "the collector crashed"
-for p in today ai agents infra code seo; do
+for p in today ai agents infra code projects seo; do
   h=$(curl -sf -m 10 "http://127.0.0.1:$PANEL_PORT/$p") || fail "page $p did not answer"
   case $h in *'data-h="failed"'*) fail "page $p failed to render";; *'class="screen"'*) ;; *) fail "page $p came out empty";; esac
   curl -sf -m 10 -o /dev/null "http://127.0.0.1:$GLANCE_PORT/$p" || fail "Glance did not serve $p"
 done
 grep -E "^screen |NameError|ImportError|UnboundLocalError|SyntaxError" "$TMP/collector.log" && fail "programming error in the log"
-echo "Rehearsal passed: six pages up."
+echo "Rehearsal passed: seven pages up."

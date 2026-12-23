@@ -5,7 +5,7 @@ Every commit to `main` reaches the machines running the dashboard by itself, in 
 Every minute, `personal-panel-update.timer` runs `scripts/update.sh`, which:
 
 1. asks GitHub whether `main` moved;
-2. **rehearses** the new version on the side (another folder, other ports, a copy of the history), collecting real data, and checks the six pages;
+2. **rehearses** the new version on the side (another folder, other ports, a copy of the history), collecting real data, and checks the seven pages;
 3. if it passes, puts it live and restarts the services, without touching your configuration;
 4. checks the pages again and, if anything fails, **goes back by itself** to the previous version.
 

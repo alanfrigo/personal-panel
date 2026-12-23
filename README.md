@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/images/cover.png" alt="Everything you run, one screen. Six phone screens in six colors: today, AI, agents, infra, code and SEO" width="100%">
+<img src="docs/images/cover.png" alt="Everything you run, one screen. Seven phone screens in seven colors: today, AI, agents, infra, code, projects and SEO" width="100%">
 
 # Personal Panel
 
-**One private dashboard for your AI plans, coding agents, sites, servers, code and SEO.**<br>
+**One private dashboard for your AI plans, coding agents, sites, servers, code, projects and SEO.**<br>
 It runs on your own machine, speaks English and Brazilian Portuguese, and updates itself.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-cdfb0a?style=for-the-badge&labelColor=0a0a0c)](LICENSE)
@@ -13,7 +13,7 @@ It runs on your own machine, speaks English and Brazilian Portuguese, and update
 ![Languages: en, pt-BR](https://img.shields.io/badge/languages-en_·_pt--BR-ae7dff?style=for-the-badge&labelColor=0a0a0c)
 ![Linux with systemd](https://img.shields.io/badge/linux-systemd-ff72ae?style=for-the-badge&labelColor=0a0a0c)
 
-[Install](#install) · [Pages](#six-pages) · [Language](#language) · [Configure](#configure) · [How it works](#how-it-works) · [Docs](#documentation)
+[Install](#install) · [Pages](#seven-pages) · [Language](#language) · [Configure](#configure) · [How it works](#how-it-works) · [Docs](#documentation)
 
 </div>
 
@@ -33,7 +33,7 @@ Personal Panel opens with what needs you: the meeting about to start, the plan a
 
 > All images show made-up data, from the [demo mode](#try-it-with-made-up-data).
 
-## Six pages
+## Seven pages
 
 <table>
 <tr>
@@ -74,6 +74,16 @@ Sites, servers, repositories and sessions open a side sheet with everything know
 </tr>
 </table>
 
+### What you are building, as a voyage
+
+<img src="docs/images/projects.png" alt="Projects page: a pixel art lighthouse behind the headline 59.6% of the way to 1.0, with the weight of each area below">
+
+Point it at a project folder and the **Projects** page reads the progress from its changelog: how far it is, what that number is made of, and what changed. Your own artwork is the cover, by day and by night.
+
+<img src="docs/images/route.png" alt="The route to 1.0 as a nautical chart, with a small boat between the second and the third stop, and the artwork below">
+
+Milestones become stops on a chart, and the boat only moves when criteria are met. Every story is a dot that lights up when it is done. [How to set it up](docs/projects.md).
+
 ### Your calendars, on the first page
 
 <img src="docs/images/calendar.png" alt="Calendar on the Today page: the next event in large type with a Join button, the agenda beside it and five weeks ahead">
@@ -82,11 +92,11 @@ Google, Outlook, iCloud or any other calendar with an `.ics` link, all in one pl
 
 ### On your phone too
 
-<img src="docs/images/mobile.png" alt="Four phone screens: today, AI, infra and SEO">
+<img src="docs/images/mobile.png" alt="Four phone screens: today, AI, projects and SEO">
 
 ### Keyboard
 
-<kbd>1</kbd> to <kbd>6</kbd> switch pages, <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>K</kbd> finds anything by name, <kbd>Esc</kbd> closes.
+<kbd>1</kbd> to <kbd>7</kbd> switch pages, <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>K</kbd> finds anything by name, <kbd>Esc</kbd> closes.
 
 <img src="docs/images/search.png" alt="Search box over the Today page, with matches from two areas for what was typed">
 
@@ -145,6 +155,7 @@ panel dokploy server-1 https://dokploy.example.com "Server 1"
 panel account claude Work
 panel seo example.com "My site"
 panel calendar Work
+panel project ~/my-game "My game"
 panel connect google ~/Downloads/key.json
 ```
 
@@ -159,6 +170,7 @@ panel dokploy <id> <url> [name]                  adds a Dokploy server and asks 
 panel key <id>                                   saves or replaces a Dokploy key
 panel seo <domain> [name]                        adds a site to the SEO page
 panel calendar <name>                            adds a calendar by its .ics link, or replaces the link
+panel project <folder> [name]                    follows a project by the progress in its changelog
 panel connect google <key.json>                  Search Console and Analytics
 panel connect raptive                            Raptive
 panel connect mcp <id>                           the site's own MCP
@@ -174,7 +186,7 @@ Your data stays outside this repository, and updates never touch it:
 
 | Path | What is there |
 |---|---|
-| `~/.config/personal-panel/config.toml` | accounts, sites, servers, calendars, language |
+| `~/.config/personal-panel/config.toml` | accounts, sites, servers, calendars, projects, language |
 | `~/.config/personal-panel/secrets/` | keys, tokens and calendar links, readable only by you |
 | `~/.config/personal-panel/accounts/` | logins of the extra AI accounts |
 | `~/.local/state/personal-panel/` | history and the last reading of each source |
@@ -191,7 +203,7 @@ flowchart LR
   G --> T["tailscale serve"] --> P["Your other devices"]
 ```
 
-A small collector reads each source at its own pace and keeps the six pages ready. [Glance](https://github.com/glanceapp/glance) serves them. The browser swaps only what changed, so nothing flickers and nothing reloads. If a source fails, you keep the last reading and a notice says since when.
+A small collector reads each source at its own pace and keeps the seven pages ready. [Glance](https://github.com/glanceapp/glance) serves them. The browser swaps only what changed, so nothing flickers and nothing reloads. If a source fails, you keep the last reading and a notice says since when.
 
 ## Documentation
 
@@ -199,6 +211,7 @@ A small collector reads each source at its own pace and keeps the six pages read
 |---|---|
 | [Configuration](docs/configuration.md) | every option in `config.toml` |
 | [Connections](docs/connections.md) | how to get and save each key: Dokploy, calendars, Google, Raptive, MCP, AI accounts, GitHub |
+| [Projects](docs/projects.md) | the changelog format, milestones, stories and artwork |
 | [Updates](docs/updates.md) | how automatic updates work, and how to pause them or go back |
 | [Architecture](docs/architecture.md) | where each number comes from, and how to change a page or add a language |
 

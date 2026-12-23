@@ -23,6 +23,7 @@ import github  # noqa: E402
 import ai  # noqa: E402
 import infra  # noqa: E402
 import core as n  # noqa: E402
+import projects  # noqa: E402
 from i18n import T  # noqa: E402
 import seo  # noqa: E402
 import pages  # noqa: E402
@@ -53,10 +54,10 @@ def build():
             n.write_file(n.PUBLIC / f"{name}.gz", gzip.compress(fresh.encode(), 6))
         rendered[name] = (d, fresh)
         built.append((name, h))
-    entries = [[t, a, f"/{p}", T("page")] for t, a, p in ((T("Today"), "today", "today"), (T("AI"), "ai", "ai"), (T("Agents"), "agents", "agents"), ("Infra", "infra", "infra"), (T("Code"), "code", "code"), ("SEO", "seo", "seo"))]
+    entries = [[t, a, f"/{p}", T("page")] for t, a, p in ((T("Today"), "today", "today"), (T("AI"), "ai", "ai"), (T("Agents"), "agents", "agents"), ("Infra", "infra", "infra"), (T("Code"), "code", "code"), ("SEO", "seo", "seo"), (T("Projects"), "projects", "projects"))]
     text = lambda x: pages.seo.unescape(re.sub(r"<[^>]+>", " ", x)).strip()
     for name, h in built:
-        label = {"ai": T("AI"), "agents": T("Agents"), "infra": "Infra", "code": T("Code")}.get(name)
+        label = {"ai": T("AI"), "agents": T("Agents"), "infra": "Infra", "code": T("Code"), "projects": T("Projects")}.get(name)
         if label:
             entries += [[re.sub(r"\s+", " ", text(t)), name, f"/{name}#{i}", label] for i, t in re.findall(r'<template id="([^"]+)"[^>]*><header><h2>(.*?)</h2>', h) + re.findall(r'<section class="b [^"]*" id="([^"]+)"><header><h2>(.*?)</h2>', h)]
         if name == "seo":
@@ -101,7 +102,7 @@ class Web(BaseHTTPRequestHandler):
 def serve():
     n.STATE.mkdir(parents=True, exist_ok=True)
     n.PUBLIC.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for m in (ai, infra, agents, github, seo, agenda):
+    for m in (ai, infra, agents, github, seo, agenda, projects):
         m.load()
     infra.collect_machine()
     try:
@@ -111,7 +112,7 @@ def serve():
     build()
     for f, s in ((ai.collect_accounts, 180), (ai.collect_usage, 30), (ai.collect_router, 30), (agents.collect_live, 10), (agents.collect_bots, 30), (agents.collect_versions, 6 * 3600),
                  (infra.collect_sites, 60), (infra.collect_domains, 6 * 3600), (infra.collect_servers, 60), (infra.collect_network, 60), (infra.collect_processes, 30), (infra.collect_system, 600),
-                 (github.collect, 300), (agenda.collect, 300), (seo.collect, 60), (seo.collect_live, 60)):
+                 (github.collect, 300), (agenda.collect, 300), (projects.collect, 300), (seo.collect, 60), (seo.collect_live, 60)):
         n.repeat(f, s)
     n.repeat(pulse, 5)
     ThreadingHTTPServer(("127.0.0.1", PORT), Web).serve_forever()
@@ -126,6 +127,7 @@ HELP = T("""panel: manages the dashboard
   panel key <id>                                   saves or replaces a Dokploy key
   panel seo <domain> [name]                        tracks one more site on the SEO page
   panel calendar <name>                            adds a calendar by its .ics link, or replaces the link
+  panel project <folder> [name]                    follows a project by the progress in its changelog
   panel connect google <key.json>                  Search Console + Analytics (service account)
   panel connect raptive                            Raptive Creator API
   panel connect mcp <id>                           the site's own MCP, to see scheduled posts
@@ -155,7 +157,7 @@ def restart(*also):
 def write_env():
     """What Glance needs to know: version (busts the browser cache), language and page names."""
     v = subprocess.run(["git", "-C", str(n.APP), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "0"
-    names = {"TODAY": T("Today"), "AI": T("AI"), "AGENTS": T("Agents"), "INFRA": "Infra", "CODE": T("Code"), "SEO": "SEO"}
+    names = {"TODAY": T("Today"), "AI": T("AI"), "AGENTS": T("Agents"), "INFRA": "Infra", "CODE": T("Code"), "PROJECTS": T("Projects"), "SEO": "SEO"}
     n.write_file(n.STATE / "glance.env", f"PANEL_VERSION={v}\nPANEL_LANG={n.LANG}\nPANEL_NAME={T('Panel')}\n" + "".join(f'NAV_{k}="{x}"\n' for k, x in names.items()))
 
 
@@ -231,6 +233,22 @@ def add_calendar(name):
     print(T("Calendar {} connected: {} from last week to the next four months.", name, n.plural(q, T("event"), T("events"))))
 
 
+def add_project(folder, name):
+    """Checks that the folder has a changelog with progress before saving it."""
+    path = Path(folder).expanduser().resolve()
+    ident = slug(name or path.name)
+    home = f"~/{path.relative_to(n.HOME)}" if path.is_relative_to(n.HOME) else str(path)
+    if ident in [p["id"] for p in projects.configured()]:
+        sys.exit(T("There is already a project called {}.", ident))
+    try:
+        x = projects.read({"id": ident, "path": str(path)})
+    except (OSError, RuntimeError, ValueError) as e:
+        sys.exit(T("It did not work, nothing was saved: {}", i18n.L(str(e))))
+    append_config(f"[[projects]]\nid = {json.dumps(ident)}\nname = {json.dumps(name or path.name, ensure_ascii=False)}\npath = {json.dumps(home, ensure_ascii=False)}\n")
+    restart()
+    print(T("{} followed: {} ready. Cover and artwork are options in the configuration.", name or path.name, pages.pct(x["entries"][0]["progress"]["percent"])))
+
+
 def ask_key(ident):
     d = next((x for x in n.config().get("dokploy", []) if x["id"] == ident), None) or sys.exit(T("There is no Dokploy with id {}.", ident))
     print(T("In Dokploy ({}): Settings > Profile > API/CLI Keys > Generate.", d['url']))
@@ -280,6 +298,8 @@ def doctor():
     op(n.secret("raptive.key"), "Raptive", "panel connect raptive")
     for c in agenda.configured():
         op(n.secret(f"calendar-{c['id']}.url"), T("Calendar {}", c.get("name") or c["id"]), f"panel calendar {c['id']}")
+    for p in projects.configured():
+        op(Path(p["path"]).expanduser().is_dir(), T("Project {}", p.get("name") or p["id"]), T("not found"))
     for d in n.config().get("dokploy", []):
         op(n.secret(f"{d['id']}.key"), f"Dokploy {d.get('name') or d['id']}", f"panel key {d['id']}")
     for x in n.config().get("seo", []):
@@ -331,6 +351,8 @@ def main(a):
         return print(T("{} added to the SEO page.", d))
     if len(a) >= 2 and a[0] == "calendar":
         return add_calendar(" ".join(a[1:]))
+    if len(a) >= 2 and a[0] == "project":
+        return add_project(a[1], " ".join(a[2:]))
     if a == ["edit"]:
         return subprocess.run([os.environ.get("EDITOR", "nano"), str(n.TOML)]).returncode
     if a == ["restart"]:

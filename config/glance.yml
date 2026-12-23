@@ -57,6 +57,10 @@ pages:
     slug: code
     width: wide
     columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/code" }] }]
+  - name: ${NAV_PROJECTS}
+    slug: projects
+    width: wide
+    columns: [{ size: full, widgets: [{ <<: *screen, url: "http://127.0.0.1:${PANEL_PORT}/projects" }] }]
   - name: ${NAV_SEO}
     slug: seo
     width: wide

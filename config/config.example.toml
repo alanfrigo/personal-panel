@@ -24,6 +24,12 @@ nine_router = true  # accounts signed in to 9router, if you use it
 # id = "work"
 # name = "Work"
 
+# [[projects]]             # created by: panel project ~/my-game "My game"
+# id = "my-game"
+# name = "My game"
+# path = "~/my-game"
+# cover = "art/cover.png"
+
 # [[seo]]
 # id = "example"
 # name = "My site"

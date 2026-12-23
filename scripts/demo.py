@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -I
 """Fills the collectors with made-up data and serves the pages. Every name, address and number here is fictional. Started by demo.sh."""
+import json
 import math
 import os
 import random
@@ -42,9 +43,19 @@ name = "Work"
 [[calendars]]
 id = "home"
 name = "Home"
-""")
+[[projects]]
+id = "lantern-isle"
+name = "Lantern Isle"
+path = "%s/lantern-isle"
+phases = ["Early Access", "1.0"]
+cover = "art/day.png"
+cover_night = "art/night.png"
+gallery = ["art/sunset.png", "art/storm.png", "art/lamp.png", "art/house.png", "art/night.png", "art/boat.png", "art/day.png"]
+""" % os.environ["PANEL_STATE"])
 import panel  # noqa: E402
-from panel import agenda, agents, ai, github, infra, n, pages, seo  # noqa: E402
+from panel import agenda, agents, ai, github, infra, n, pages, projects, seo  # noqa: E402
+sys.path.insert(0, str(R / "scripts"))
+import demo_art  # noqa: E402
 
 pages.socket.gethostname = lambda: "workstation"  # not even the name of this machine shows up
 
@@ -338,6 +349,49 @@ home = [event("Dentist", 1, 11.25, 45, place="12 Elm Street"), event("Swimming c
 for k, name, evs in (("work", "Work", work), ("home", "Home", home)):
     agenda.calendars[k] = {"name": name, "t": NOW, "ok": NOW, "error": None, "events": evs}
 agenda.merge()
+
+
+# ── a game in development ───────────────────────────────────────
+def lantern_isle():
+    """Writes a whole project folder and lets the real collector read it."""
+    root = n.STATE / "lantern-isle"
+    for d in ("docs", "art", "production/milestones"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    drawn = {k: demo_art.scene(k) for k in demo_art.SCENES}
+    for k, px in {**drawn, "lamp": demo_art.crop(drawn["night"], 250, 20, 150, 130), "house": demo_art.crop(drawn["sunset"], 210, 125, 120, 90), "boat": demo_art.crop(drawn["day"], 80, 185, 120, 80)}.items():
+        demo_art.png(root / f"art/{k}.png", px)
+    stages = [("Light the lamp", 6, 6, "One night on the island: the lamp turns, ships pass and the player decides when to sleep."), ("A living harbor", 8, 8, "Ships arrive with stories and cargo. The harbor grows with what the keeper chooses to help."),
+              ("Weather that matters", 9, 5, "Fog, storms and calm nights change what the lamp can do, and the player can read the sky before it happens."), ("Vertical slice", 11, 0, "One full season, finished in look and sound, that someone can play without help.")]
+    things = ["The lamp keeps turning after a save and load", "A storm can be seen coming two nights ahead", "Fog halves the reach of the beam", "Every ship reacts to a dark lamp", "Night lasts eight minutes at normal speed", "The oil runs out with a clear warning", "Text can be read at arm's length on a handheld",
+              "A new player lights the lamp in under a minute", "No crash in a two-hour session", "Sound of the sea follows the weather", "The keeper's log records what happened"]
+    for i, (name, total, ok, goal) in enumerate(stages):
+        (root / f"production/milestones/m{i + 1}.md").write_text(f"# Milestone {i + 1}: {name}\n\n## Goal\n\n{goal}\n\n## Success Criteria\n\n" + "\n".join(f"- [{'x' if j < ok else ' '}] {things[(j + i * 3) % len(things)]}" for j in range(total)) + "\n")
+    verbs, nouns = ("Draw", "Save", "Balance", "Animate", "Test", "Tune", "Load", "Show"), ("the beam", "ship routes", "oil use", "the tide", "fog banks", "the log book", "night sounds", "harbor crates", "the storm warning")
+    epics, count = (("Lamp and light", 34, 34, 0), ("Ships and routes", 46, 38, 3), ("Harbor", 52, 41, 4), ("Weather", 48, 22, 5), ("Save and load", 26, 21, 0), ("Keeper's log", 31, 9, 2), ("Sound", 38, 6, 2), ("Menus and options", 42, 3, 1)), [0, 0]
+    for name, total, ok, doing in epics:
+        d = root / "production/epics" / n.slug(name)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "EPIC.md").write_text(f"# Epic: {name}\n")
+        count = [count[0] + ok, count[1] + total]
+        for i in range(total):
+            st = "Complete" if i < ok else "In Progress" if i < ok + doing else "Blocked" if i > total - 4 and ok < 10 else "Ready"
+            (d / f"story-{i + 1:03}.md").write_text(f"# Story {i + 1:03}: {rnd.choice(verbs)} {rnd.choice(nouns)}\n\n> **Status**: {st}\n")
+    notes = [(0, {"Added": ["Fog banks drift in from the west and halve the reach of the beam.", "The keeper's log now has a page for each night."], "Changed": ["Storms are announced **two nights ahead**, not one.", "Oil lasts 20% longer on calm nights."], "Fixed": ["The lamp stopped turning after loading a save made at dawn."]}),
+             (4, {"Added": ["Eight new ship stories, three of them for winter."], "Changed": ["The harbor opens on the second night."]}), (9, {"Added": ["Rain, wind and the first storm."]}), (15, {"Changed": ["The tower was redrawn at the final size."]}),
+             (22, {"Added": ["Cargo crates and the harbor crane."]}), (30, {"Added": ["Ships follow routes and wait for the light."]}), (41, {"Added": ["Saving, loading and three slots."]}), (55, {"Added": ["The lamp turns. It is a game now."]})]
+    text = ["# Changelog"]
+    for k, (back, sections) in enumerate(notes):
+        z = 1 - k * .125
+        areas = [("design", "Design (approved documents)", 15, 24, 24 - k), ("code", "Code (finished stories)", 45, count[1], int(count[0] * z)), ("art", "Final art", 25, 180, int(83 * z)), ("milestones", "Milestones", 15, 34, max(0, 19 - 3 * k))]
+        block = [{"id": a, "label": b, "weight": w, "percent": round(100 * d / t, 1), "done": d, "total": t, "unit": {"design": "gdd", "code": "story", "art": "asset"}.get(a, "criterion")} for a, b, w, t, d in areas]
+        block[-1]["phases_total"] = 6
+        body = {"schema_version": 1, "date": iso(back), "percent": round(sum(a["weight"] * a["percent"] for a in block) / 100, 1), "target": "1.0", "stage": "Production", "milestone": "m3", "areas": block}
+        text.append(f"## [{iso(back)}]\n\n<!-- progress:start -->\n```json\n{json.dumps(body, indent=2)}\n```\n<!-- progress:end -->\n\n" + "\n\n".join(f"### {h}\n" + "\n".join(f"- {x}" for x in xs) for h, xs in sections.items()))
+    (root / "docs/CHANGELOG.md").write_text("\n\n".join(text) + "\n")
+    projects.collect()
+
+
+lantern_isle()
 n.write_json(n.STATE / "update.json", {"t": int(NOW), "ok_at": int(NOW), "version": "demo", "kind": None, "error": None})
 
 if __name__ == "__main__":

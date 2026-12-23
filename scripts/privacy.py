@@ -18,6 +18,7 @@ CONF, STATE = H / ".config/personal-panel", H / ".local/state/personal-panel"
 GENERIC = set("""panel personal-panel name names sites accounts domain server servers main personal work company production staging principal
     agents code infra today session sessions account site bot bots project claude codex antigravity gemini hermes orca omp 9router glance dokploy raptive google calendar trabalho pessoal
     github tailscale linux ubuntu windows android iphone macos localhost page postgres postgresql mysql redis nginx .hermes home""".split())
+GENERIC |= {"early access", "vertical slice", "first playable", "walking skeleton"}  # stages any game has
 for p in (R / "locales").glob("*.json"):  # the dashboard's own titles
     GENERIC |= {t.lower() for kv in json.loads(p.read_text()).items() for t in kv}
 SERVICES = re.compile(r"(^|\.)(googleapis|google|github|githubusercontent|anthropic|openai|chatgpt|raptive|tailscale|npmjs|gserviceaccount|w3|example)\.(com|org|net)$")
@@ -73,6 +74,15 @@ for p in (CONF / "secrets").glob("calendar-*.url"):  # each stretch of the link 
         personal.add(m)
         if not re.search(r"@(gmail|outlook|hotmail|icloud|yahoo)\.", m):
             personal.add(m.split("@")[1])
+for p in conf.get("projects", []):  # what the followed projects say about themselves
+    x = (read(STATE / "projects.json") or {}).get(p.get("id"), {})
+    personal.update((p.get("id", ""), Path(p.get("path", "")).name))
+    personal.update(m["name"] for m in x.get("milestones", []) if len(m["name"]) > 7)
+    personal.update(t for g in x.get("stories", []) for t in (g["name"], *(i[1] for i in g["items"])) if len(t) > 11)
+    try:
+        add(subprocess.run(["git", "-C", Path(p["path"]).expanduser(), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10).stdout.strip())
+    except (OSError, KeyError, subprocess.TimeoutExpired):
+        pass
 personal.add(socket.gethostname())
 try:
     ts = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, timeout=10).stdout)

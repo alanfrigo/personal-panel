@@ -23,6 +23,7 @@ Treat this repository as public. Nothing personal goes into files, images, commi
 - Local or tailnet access only. No `funnel`, nothing listening outside `127.0.0.1`.
 - GitHub: organization repositories only, never personal ones.
 - The dashboard only reads. Do not extend `Mcp.READ_ONLY` with tools that write, nor use Dokploy routes that return environment variables.
+- A followed project (`projects.py`) is never written to, not even with `git fetch`.
 - An update never changes the machine's configuration.
 
 ## Look

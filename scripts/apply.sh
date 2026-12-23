@@ -48,7 +48,7 @@ wait_for() { local _; for _ in $(seq 80); do curl -sf -m 5 -o /dev/null "$1" && 
 
 health() {
   local p h
-  for p in today ai agents infra code seo; do
+  for p in today ai agents infra code projects seo; do
     h=$(curl -sf -m 10 "http://127.0.0.1:8091/$p") || { echo "Page $p did not answer."; return 1; }
     case $h in *'data-h="failed"'*) echo "Page $p failed."; return 1;; esac
     curl -sf -m 10 -o /dev/null "http://127.0.0.1:8090/$p" || { echo "Glance did not serve $p."; return 1; }
