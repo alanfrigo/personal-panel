@@ -81,9 +81,9 @@ def legend(series):
     return '<ul class="legend">' + "".join(f'<li><i style="background:{s["c"]}"></i>{e(s["n"])}</li>' for s in series) + "</ul>"
 
 
-def strip(vals, hints, label, cls=""):
-    """Strip of cells; height = value relative to the largest. None = no data."""
-    top = max((v for v in vals if v), default=1) or 1
+def strip(vals, hints, label, cls="", top=0):
+    """Strip of cells; height = value relative to `top`, or to the largest. None = no data."""
+    top = top or max((v for v in vals if v), default=1) or 1
     cells = "".join(f'<i{" class=none" if v is None else ""} style="--v:{0 if not v else max(.08, v / top):.2f}" data-d="{e(d)}"></i>' for v, d in zip(vals, hints))
     return f'<div class="strip {cls}" role="img" aria-label="{e(label)}">{cells}</div>'
 
@@ -117,7 +117,7 @@ def choices(name, items, label, default=""):
     return f'<div class="choices" role="group" aria-label="{e(label)}" data-op="{name}"{f" data-p={default}" if default else ""}>' + "".join(f'<button type="button" data-v="{e(v)}">{e(t)}</button>' for v, t in items) + "</div>"
 
 
-PERIODS = {"24h": "24 h", "7": T("7 days"), "28": T("28 days"), "30": T("30 days"), "mtd": T("This month"), "90": T("90 days")}
+PERIODS = {"1h": "1 h", "24h": "24 h", "7": T("7 days"), "28": T("28 days"), "30": T("30 days"), "mtd": T("This month"), "90": T("90 days")}
 
 
 def periods(name, options, default=""):

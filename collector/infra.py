@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 from collections import deque
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import core as n
@@ -23,7 +23,7 @@ servers = {}  # id -> Dokploy state
 network = []        # tailnet devices
 machine = {}
 hist = {}        # url -> {30 min block: [checks, ok, ms sum, worst ms]}, 7 days
-daily = {}      # url -> {day: [checks, ok]}
+daily = {}      # url -> {day: [checks, ok, ms sum, visits timed]}, 90 days; days from before the ms was kept have only the first two
 outages = []      # {u, start, end, reason}
 domains = {}    # domain -> {expires, t}
 
@@ -114,9 +114,13 @@ def record(u, ok, ms):
     for k in [k for k in h if int(k) <= int(b) - 336]:
         del h[k]
     d = daily.setdefault(u, {})
-    y = d.setdefault(time.strftime("%Y-%m-%d"), [0, 0])
+    y = d.setdefault(time.strftime("%Y-%m-%d"), [0, 0, 0, 0])
+    y += [0] * (4 - len(y))
     y[0] += 1
     y[1] += ok
+    if ok:
+        y[2] += ms
+        y[3] += 1
     while len(d) > 90:
         del d[min(d)]
 
@@ -195,15 +199,32 @@ def collect_domains():
             domains[u] = {**a, "t": time.time() - 80000}
 
 
-def uptime(u, days=1):
-    if days == 1:
-        lim = int(time.time() // 1800) - 48
-        v = [x for k, x in hist.get(u, {}).items() if int(k) > lim]
-    else:
-        lim = time.strftime("%Y-%m-%d", time.localtime(n.midnight(1 - days)))
-        v = [x for k, x in daily.get(u, {}).items() if k >= lim]
-    t, o = sum(x[0] for x in v), sum(x[1] for x in v)
-    return 100 * o / t if t else None
+STEP = {"24h": 1800, "7": 10800}  # seconds per cell
+
+
+def slots(w):
+    """Start of each cell of a period: 48 of 30 min or 56 of 3 h, the last one still open."""
+    step, t0 = STEP[w], n.midnight()
+    last = int(t0 + (time.time() - t0) // step * step)
+    return [last - i * step for i in reversed(range({"24h": 48, "7": 56}[w]))]
+
+
+def readings(u, w):
+    """Visits to a site per cell of the period: [(start, checks, ok, ms sum, visits timed)]."""
+    if w == "30":
+        ds = [date.today() - timedelta(i) for i in range(29, -1, -1)]
+        return [(datetime(d.year, d.month, d.day).timestamp(), *(daily.get(u, {}).get(d.isoformat(), []) + [0] * 4)[:4]) for d in ds]
+    h, out = hist.get(u, {}), []
+    for t in slots(w):
+        v = [x for i in range(STEP[w] // 1800) if (x := h.get(str(t // 1800 + i)))]
+        out.append((t, sum(x[0] for x in v), sum(x[1] for x in v), sum(x[2] for x in v), sum(x[1] for x in v)))
+    return out
+
+
+def totals(cells):
+    """(checks, ok, average ms or None) of a list of readings."""
+    c, o, ms, timed = (sum(x[i] for x in cells) for i in (1, 2, 3, 4))
+    return c, o, ms / timed if timed else None
 
 
 # ── Dokploy ─────────────────────────────────────────────────────
@@ -211,6 +232,8 @@ KINDS = {"applications": "app", "compose": "compose", "postgres": "Postgres", "m
          "redis": "Redis", "libsql": "libSQL"}
 DATABASES = {"Postgres", "MySQL", "MariaDB", "MongoDB", "libSQL"}
 slow_cache = {}  # id -> {route: (time, response)}
+KEEPS = 10  # Dokploy deletes the older deploys of each service, so the counts come from a history kept here
+deploy_log = {}  # id -> {"since": {service: complete from}, "d": {deploy: [service, start, status]}}, 90 days
 
 
 def parse_size(s):
@@ -309,6 +332,43 @@ def collect_dokploy(d):
     return r
 
 
+def log_deploys(ident, rows):
+    """Adds what Dokploy lists now. A full list with nothing known in it means some may have been missed."""
+    x, by = deploy_log.setdefault(ident, {"since": {}, "d": {}}), {}
+    for q in rows:
+        by.setdefault(q["sid"] or "", []).append(q)
+    for sid, v in by.items():
+        if len(v) < KEEPS:
+            x["since"].setdefault(sid, 0)
+        elif sid not in x["since"] or not any(q["id"] in x["d"] for q in v):
+            x["since"][sid] = int(min(q["start"] for q in v))
+    x["d"].update({q["id"]: [q["sid"], int(q["start"]), q["st"]] for q in rows})
+    x["d"] = {k: v for k, v in x["d"].items() if v[1] > time.time() - 90 * 86400}
+
+
+def deploys(idents, w):
+    """[(day, deploys, failed)] of these servers in a period."""
+    (a, b), _ = n.span(w, date.today())
+    c = {a + timedelta(i): [0, 0] for i in range((b - a).days + 1)}
+    for i in idents:
+        for _, t, st in deploy_log.get(i, {}).get("d", {}).values():
+            if x := c.get(date.fromtimestamp(t)):
+                x[0] += 1
+                x[1] += st == "error"
+    return [(d, *x) for d, x in c.items()]
+
+
+def deploys_since(idents):
+    """From when the count is complete; 0 = always."""
+    return max((t for i in idents for t in deploy_log.get(i, {}).get("since", {}).values()), default=0)
+
+
+def deploy_periods(idents):
+    """The periods the history covers from start to end."""
+    since = deploys_since(idents)
+    return [w for w in ("7", "30", "mtd") if datetime.combine(n.span(w, date.today())[0][0], datetime.min.time()).timestamp() >= since]
+
+
 def overdue(d, sid, days=3):
     """Is the next backup late? Follows the service's own rhythm (daily, weekly), with some slack."""
     ts = sorted(b["t"] for b in d["backups"] if b["sid"] == sid and b["st"] == "done")
@@ -333,7 +393,12 @@ def collect_servers():
     with n.lock:
         for k, r in fresh.items():
             r["down_since"] = None if r["ok"] else (servers.get(k) or {}).get("down_since") or time.time()
+            if r["deploys"]:
+                log_deploys(k, r["deploys"])
+        for k in [k for k in deploy_log if k not in fresh]:
+            del deploy_log[k]
         servers = fresh
+    n.write_json(n.STATE / "deploys.json", deploy_log)
 
 
 def where_hosted(url):
@@ -364,8 +429,30 @@ def collect_network():
 # ── this machine ────────────────────────────────────────────────
 prev = {}
 trend = {k: deque(maxlen=120) for k in ("cpu", "ram", "rx", "tx")}  # 1 point every 30 s = 1 hour
+past = {}  # 10 min block -> [points, cpu sum, ram sum, rx sum, tx sum], 7 days
 acc = []
 top_procs = []
+
+
+def keep(point):
+    """One more point of 30 s in the long history. Time without points has no block, and stays a gap."""
+    b = int(time.time() // 600)
+    new = str(b) not in past
+    if new:  # the previous block is closed: save it
+        for k in [k for k in past if int(k) <= b - 1008]:
+            del past[k]
+        n.write_json(n.STATE / "machine-history.json", past)
+    x = past.setdefault(str(b), [0, 0, 0, 0, 0])
+    past[str(b)] = [x[0] + 1] + [round(a + v, 1) for a, v in zip(x[1:], point)]
+
+
+def usage(k, w):
+    """Average of cpu, ram, rx or tx per cell of a period: [(start, points, sum)]."""
+    i, out = ("cpu", "ram", "rx", "tx").index(k) + 1, []
+    for t in slots(w):
+        v = [x for j in range(STEP[w] // 600) if (x := past.get(str(t // 600 + j)))]
+        out.append((t, sum(x[0] for x in v), sum(x[i] for x in v)))
+    return out
 
 
 def processes():
@@ -446,8 +533,11 @@ def collect_machine():
     if "cpu" in pct:
         acc.append((pct["cpu"], 100 * used / m["MemTotal"], rx, tx))
         if len(acc) == 6:
-            for i, k in enumerate(("cpu", "ram", "rx", "tx")):
-                trend[k].append(round(sum(a[i] for a in acc) / 6, 1))
+            point = [round(sum(a[i] for a in acc) / 6, 1) for i in range(4)]
+            for k, v in zip(("cpu", "ram", "rx", "tx"), point):
+                trend[k].append(v)
+            with n.lock:
+                keep(point)
             acc = []
             if len(trend["cpu"]) % 4 == 0 or len(trend["cpu"]) == 120:
                 n.write_json(n.STATE / "machine.json", {"t": time.time(), "s": {k: list(v) for k, v in trend.items()}})
@@ -485,9 +575,17 @@ def load():
     if time.time() - x.get("t", 0) < 600:
         for k, v in x["s"].items():
             trend[k].extend(v)
+    lim = time.time() // 600 - 1008
+    past.update({k: v for k, v in n.read_json(n.STATE / "machine-history.json", {}).items() if int(k) > lim})
+    deploy_log.update(n.read_json(n.STATE / "deploys.json", {}))
     if not daily:  # first run: reuse the 24 h history that already existed
         for u, h in hist.items():
             for b, v in h.items():
                 y = daily.setdefault(u, {}).setdefault(time.strftime("%Y-%m-%d", time.localtime(int(b) * 1800)), [0, 0])
                 y[0] += v[0]
                 y[1] += v[1]
+    for u, days in daily.items():  # days kept before the ms was: take it from the 30 min blocks, where they still exist
+        for d, y in days.items():
+            if len(y) < 4:
+                v = [x for b, x in hist.get(u, {}).items() if time.strftime("%Y-%m-%d", time.localtime(int(b) * 1800)) == d]
+                y += [sum(x[2] for x in v), sum(x[1] for x in v)]

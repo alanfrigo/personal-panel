@@ -184,8 +184,8 @@ for i, s in enumerate(n.config()["sites"]):
     infra.sites[u] = {"name": s["name"], "down_since": None, "ok": True, "ms": ms, "code": 200, "hops": 0, "tls_expires": NOW + (61, 44, 44, 11, 73)[i] * DAY, "tls_issuer": "Let's Encrypt", "final": u, "ip": f"203.0.113.{10 + i}",
                       "srv": "cloudflare" if i < 2 else "nginx", "cache": "HIT" if i < 2 else None, "h3": i < 2, "hsts": True, "phases": {"DNS": 6, "Connect": 14, "TLS": 27, "Server": ms - 60, "Download": 13},
                       "page": {"title": PAGE[s["name"]] or s["name"], "desc": PAGE[s["name"]], "noindex": False, "kb": (212, 164, 2, 88, 310)[i], "t": NOW}}
-    infra.hist[u] = {str(k): [30, 30 if not (i == 4 and k == hb - 19) else 21, int(30 * ms * (.8 + .35 * wave(k * 1800) * rnd.uniform(.6, 1.2)))] for k in range(hb - 48, hb + 1)}
-    infra.daily[u] = {iso(d): [1440, 1440 - (rnd.choice([0, 0, 0, 2, 7]) if i == 4 else 0)] for d in range(30)}
+    infra.hist[u] = {str(k): [30, 30 if not (i == 4 and k == hb - 19) else 21, int(30 * ms * (.8 + .35 * wave(k * 1800) * rnd.uniform(.6, 1.2)))] for k in range(hb - 335, hb + 1)}
+    infra.daily[u] = {iso(d): [1440, 1440 - (rnd.choice([0, 0, 0, 2, 7]) if i == 4 else 0), int(1440 * ms * (.92 + .1 * math.sin(d / 3 + i)) * rnd.uniform(.95, 1.12)), 1440] for d in range(12 if i == 3 else 30)}  # one site was added later
     infra.domains[infra.root(u)] = {"expires": NOW + (210, 330, 330, 150, 32)[i] * DAY, "t": NOW}
 infra.outages[:] = [{"u": "https://lumen.example", "start": NOW - 9.6 * HOUR, "end": NOW - 9.45 * HOUR, "reason": "timed out"}]
 COMMITS = ["Add trail difficulty filters", "Cache map tiles at the edge", "Fix coupon rounding", "Bump dependencies", "Faster product search", "New empty states", "Handle expired sessions", "Rework the order e-mails", "Smaller hero images", "Retry failed webhooks"]
@@ -199,7 +199,7 @@ def server(ident, name, cpu, mem, disk, projects):
             mine = []
             if kind == "app":
                 for _ in range(rnd.randint(6, 16)):
-                    start = NOW - rnd.uniform(.02, 29) ** 1.0 * DAY
+                    start = NOW - rnd.uniform(.02, 31) * DAY
                     dur = rnd.uniform(45, 210)
                     mine.append({"id": hexid(), "sid": sid, "service": sname, "proj": proj, "stage": "production", "title": rnd.choice(COMMITS), "com": hexid(7), "st": "error" if rnd.random() < .05 else "done", "start": start, "end": start + dur, "dur": dur, "error": None})
                 mine.sort(key=lambda x: -x["start"])
@@ -211,6 +211,7 @@ def server(ident, name, cpu, mem, disk, projects):
                              "containers": [{"name": f"{sname}.1", "st": "running", "detail": "Up 6 days (healthy)", "bad": False, "cpu": round(rnd.uniform(.3, 9), 1), "mem": rnd.randint(90, 900) * 2 ** 20, "lim": 32 * 2 ** 30}]})
             deploys += mine
     deploys.sort(key=lambda x: -x["start"])
+    infra.deploy_log[ident] = {"since": {}, "d": {x["id"]: [x["sid"], x["start"], x["st"]] for x in deploys}}
     infra.servers[ident] = {"name": name, "id": ident, "url": f"https://{ident}.example", "ok": True, "ms": 48, "msg": None, "services": services, "deploys": deploys, "containers": [c for s in services for c in s["containers"]], "backups": backups,
                             "remotes": [], "disk": {"totalBytes": 400 * 2 ** 30, "usedBytes": int(disk * 4 * 2 ** 30)}, "cores": 8, "version": "v0.26.1", "traefik": {"v": "3.6.7", "latest": None}, "t": NOW, "code": 200,
                             "backups_since": NOW - 30 * DAY, "cpu": cpu, "mem": mem * 2 ** 30, "mem_total": 32 * 2 ** 30, "down_since": None}
@@ -239,6 +240,11 @@ for i in range(120):
     for k in infra.trend:
         infra.trend[k].append(round(infra.machine[k], 1))
 infra.collect_machine = machine
+for b in range(int(NOW // 600) - 1007, int(NOW // 600) + 1):
+    t = b * 600
+    if not 2.3 * DAY < NOW - t < 2.7 * DAY:  # the machine was off for a while: the gap shows
+        busy = wave(t) * rnd.uniform(.7, 1.3)
+        infra.past[str(b)] = [20] + [round(20 * v, 1) for v in (5 + 34 * busy, 34 + 12 * busy, 2.4e5 * busy, 7e4 * busy)]
 infra.top_procs[:] = [{"name": a, "cpu": c, "mem": int(m * G), "n": q} for a, c, m, q in (("claude", 14.2, 2.9, 4), ("node", 8.1, 3.4, 11), ("codex", 5.6, 1.1, 2), ("postgres", 2.2, .8, 9), ("chrome", 1.9, 4.2, 23), ("glance", .1, .03, 1))]
 
 # ── code ────────────────────────────────────────────────────────

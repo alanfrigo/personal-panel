@@ -470,20 +470,62 @@ def response_text(s):
 BLOCKED = T("the site's protection blocked the check")
 
 
-def site_strip(u):
-    """48 cells of 30 min with the average response; None = no reading."""
-    b, h = int(time.time() // 1800), infra.hist.get(u, {})
+SITE_PERIODS = ("24h", "7", "30")
+MACHINE_PERIODS = ("1h", "24h", "7")
+
+
+def cell_time(t, w):
+    """What a cell of a strip covers: '14:30', 'Mon 15:00–18:00' or '05/21'."""
+    if w == "30":
+        return n.short_date(date.fromtimestamp(t))
+    return clock(t) if w == "24h" else f"{n.DOW[datetime.fromtimestamp(t).weekday()]} {clock(t)}–{clock(t + infra.STEP[w])}"
+
+
+def site_strip(name, cells, w, cls=""):
+    """Average response per cell; None = no reading."""
     vs, ds = [], []
-    for k in range(b - 47, b + 1):
-        x = h.get(str(k))
-        t = clock(k * 1800)
-        if not x or not x[0]:
-            vs.append(None)
-            ds.append(T("{}, no reading", t))
-        else:
-            vs.append(x[2] / x[1] if x[1] else 0)
-            ds.append(f"{t}, {x[2] / x[1]:.0f} ms" + (T(", {} of {} failed", x[0] - x[1], x[0]) if x[1] < x[0] else "") if x[1] else T("{}, down", t))
-    return vs, ds
+    for t, checks, ok, ms, timed in cells:
+        t = cell_time(t, w)
+        vs.append(ms / timed if timed else 0 if checks and not ok else None)
+        ds.append(T("{}, no reading", t) if not checks else T("{}, down", t) if not ok else
+                  (T("{}, {} ms", t, n.thousands(ms / timed)) if timed else T("{}, up, response not kept", t)) + (T(", {} of {} failed", checks - ok, n.thousands(checks)) if ok < checks else ""))
+    return strip(vs, ds, T("{}: response time {}", name, within(w)), cls)
+
+
+def site_numbers(cells):
+    """(uptime, average response, failed checks) as text. Uptime rounds down: 100% is only for no failure at all."""
+    checks, ok, ms = infra.totals(cells)
+    up = "" if not checks else "100%" if ok == checks else f"{n.thousands(int(10000 * ok / checks) / 100, 2)}%"
+    return up, f"{n.thousands(ms)} ms" if ms is not None else "", n.thousands(checks - ok) if checks else ""
+
+
+def recorded(cells):
+    """'2 days' when the readings cover less than the period; empty when they cover it all."""
+    first = next((c[0] for c in cells if c[1]), None)
+    if not first or first <= cells[1][0]:
+        return ""
+    s = time.time() - first
+    return T("{} days", int(s // 86400 + 1)) if s > 86400 else n.duration(s if s < 3600 else s // 3600 * 3600)
+
+
+def rate(b):
+    return f"{n.thousands(b / 1048576, 1)} MB/s" if b >= 1048576 else f"{n.thousands(b / 1024)} KB/s"
+
+
+def machine_past(k, w, label):
+    """(average, strip, detail) of the CPU, memory or network of this machine in a period that is not live."""
+    f = rate if k in ("rx", "tx") else lambda v: f"{v:.0f}%"
+    cells = infra.usage(k, w)
+    vs = [s / q if q else None for _, q, s in cells]
+    known = [(v, t) for v, (t, _, _) in zip(vs, cells) if v is not None]
+    if not known:
+        return "", "", T("Nothing recorded yet. The first reading takes half a minute.")
+    top, at = max(known)
+    detail = T("on average") + (T(", up to {} ({})", f(top), cell_time(at, w)) if len(known) > 1 else "")
+    if known[0][1] > cells[1][0]:
+        detail += T(". Recorded since {}", n.when(known[0][1]))
+    s = strip(vs, [T("{}, no reading", cell_time(t, w)) if v is None else f"{cell_time(t, w)}, {f(v)}" for v, (t, _, _) in zip(vs, cells)], f"{label} {within(w)}", "tall", {"ram": 100, "cpu": max(12, top)}.get(k, 0))
+    return f(sum(s for _, _, s in cells) / sum(q for _, q, _ in cells)), s, detail
 
 
 def today():
@@ -548,19 +590,29 @@ def today():
     # sites and servers
     li = ""
     for u, s in infra.sites.items():
-        v, ds = site_strip(u)
-        li += f'<li><a href="/infra#site-{n.slug(s["name"])}">{e(s["name"])}</a>{strip(v, ds, T("{} response time over 24 hours", s["name"]))}<b>{badge("warn", T("blocked")) if s.get("blocked") else response_text(s) if s["ok"] else badge("crit", T("down"))}</b></li>'
+        def row(w):
+            cells = infra.readings(u, w)
+            up, ms, _ = site_numbers(cells)
+            return (f'{site_strip(s["name"], cells, w)}<b data-d="{T("Average response {}", within(w))}">{badge("warn", T("blocked")) if s.get("blocked") else ms if s["ok"] else badge("crit", T("down"))}</b>'
+                    f'<b class="up" data-d="{T("Uptime {}", within(w))}">{up}{f"<small>{span}</small>" if (span := recorded(cells)) else ""}</b>')
+        li += f'<li><a href="/infra#site-{n.slug(s["name"])}" data-carry="i-site:t-sites">{e(s["name"])}</a>{by_period("t-sites", SITE_PERIODS, row)}</li>'
     sv = ""
     for d in infra.servers.values():
         disk_pct = d["disk"]
         sv += (f'<div class="sv"><strong>{e(d["name"])}</strong>' + (meter("CPU", d["cpu"], f"{d['cpu']:.0f}%") if d.get("cpu") is not None else "") + (meter(T("Memory"), 100 * d["mem"] / d["mem_total"], n.gb(d["mem"])) if d.get("mem") and d.get("mem_total") else "")
                + (meter(T("Disk"), 100 * disk_pct["usedBytes"] / disk_pct["totalBytes"], f"{100 * disk_pct['usedBytes'] / disk_pct['totalBytes']:.0f}%") if disk_pct else "") + (f'<p class="line">{e(L(d["msg"]))}</p>' if d["msg"] else "") + "</div>")
     no = sum(s["ok"] for s in infra.sites.values())
-    pcs.append(tile("infra", T("{} of {} sites up", no, len(infra.sites)) if infra.sites else "Sites", "/infra", f'<ul class="sts">{li}</ul><div class="svs">{sv}</div>', "p-infra"))
+    pcs.append(tile("infra", T("{} of {} sites up", no, len(infra.sites)) if infra.sites else "Sites", "/infra", f'<ul class="sts">{li}</ul><div class="svs">{sv}</div>', "p-infra",
+                    periods("t-sites", SITE_PERIODS) if li else "", "i-sites:t-sites" if li else ""))
     m = infra.machine
     if m.get("ram_total"):
-        pcs.append(tile("machine", T("This machine"), "/infra#machine", f'<div class="giant"><b><span data-v="cpu">{m["cpu"] or 0:.0f}</span>%</b><span>{T("of CPU, {} cores", m["cores"])}</span></div><figure class="live" data-live="cpu" data-s="{",".join(map(str, infra.trend["cpu"]))}" aria-label="{T("CPU over the last hour")}"></figure>'
-                        + meter(T("Memory"), m["ram"], T("{} of {}", n.gb(m['ram_used']), n.gb(m['ram_total'])), "v-ram") + meter(T("Disk"), m["disk_pct"], T("{} free", n.gb(m['disk_free']))), "p-machine"))
+        def cpu(w):
+            if w == "1h":
+                return f'<div class="giant"><b><span data-v="cpu">{m["cpu"] or 0:.0f}</span>%</b><span>{T("of CPU, {} cores", m["cores"])}</span></div><figure class="live" data-live="cpu" data-s="{",".join(map(str, infra.trend["cpu"]))}" aria-label="{T("CPU over the last hour")}"></figure>'
+            avg, st, detail = machine_past("cpu", w, "CPU")
+            return f'<div class="giant"><b>{avg}</b><span>{T("of CPU")} {detail}</span></div>{st}' if avg else empty(detail)
+        pcs.append(tile("machine", T("This machine"), "/infra#machine", by_period("t-machine", MACHINE_PERIODS, cpu)
+                        + meter(T("Memory"), m["ram"], T("{} of {}", n.gb(m['ram_used']), n.gb(m['ram_total'])), "v-ram") + meter(T("Disk"), m["disk_pct"], T("{} free", n.gb(m['disk_free']))), "p-machine", periods("t-machine", MACHINE_PERIODS), "i-machine:t-machine"))
     pcs.append(f'<section class="p p-feed"><h2>{T("Just happened")}</h2>{event_list(events()[:18])}</section>')
     return screen("today", f'{ribbon()}<div class="mosaic">{"".join(pcs)}</div>', headline, data, todo)
 
@@ -873,7 +925,6 @@ def site_sheet(u, s):
     f = s.get("phases") or {}
     tot = sum(f.values()) or 1
     et = "".join(f'<li><span>{L(k)}</span><b>{f[k]} ms</b><i style="width:{max(.6, 100 * f[k] / tot):.1f}%"></i></li>' for k in PHASES if k in f)
-    v, ds = site_strip(u)
     od = infra.where_hosted(u)
     pg = s.get("page") or {}
     dl = [(T("Address"), external(u, u.split("//")[1])), (T("Response"), f"{s['code']}" + (T(", {} to {}", n.plural(s['hops'], T('redirect'), T('redirects')), e(s.get('final'))) if s.get("hops") else "")),
@@ -883,8 +934,14 @@ def site_sheet(u, s):
           (T("Title"), e(pg.get("title") or T("no title"))), (T("Description"), e(pg.get("desc") or T("no description"))), ("Google", badge("crit", T("noindex on the home page")) if pg.get("noindex") else badge("ok", T("home page is indexable")) if pg else T("no reading")),
           (T("HTML size"), f"{n.thousands(pg['kb'])} KB" if pg.get("kb") else "")]
     qs = [q for q in reversed(infra.outages) if q["u"] == u][:8]
-    updates = "".join(f'<div><b>{n.thousands(x, 2 if x < 99.95 else 0)}%</b><span>{t}</span></div>' if (x := infra.uptime(u, d)) is not None else "" for d, t in ((1, T("uptime over 24 h")), (7, T("over 7 days")), (30, T("over 30 days"))))
-    body = (f'<div class="kp">{updates}</div><h3>{T("Response over 24 hours")}</h3>{strip(v, ds, T("Response over 24 hours"), "tall")}<h3>{T("Latest visit, step by step")}</h3><ul class="steps">{et}</ul>'
+
+    def history(w):
+        cells = infra.readings(u, w)
+        up, ms, failed = site_numbers(cells)
+        span = recorded(cells)
+        return ('<div class="kp">' + "".join(f"<div><b>{v}</b><span>{t}</span></div>" for v, t in ((up, ", ".join(x for x in (T("uptime"), span) if x)), (ms, T("average response")), (failed, T("failed check") if failed == "1" else T("failed checks"))) if v) + "</div>"
+                + site_strip(s["name"], cells, w, "tall"))
+    body = (f'<div class="pick"><h3>{T("Uptime and response")}</h3>{periods("i-site", SITE_PERIODS)}</div>{by_period("i-site", SITE_PERIODS, history)}<h3>{T("Latest visit, step by step")}</h3><ul class="steps">{et}</ul>'
              + "<dl>" + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in dl if v) + f"</dl><h3>{T("Outages")}</h3>"
              + ("<ul class=plain>" + "".join(f'<li>{n.when(q["start"])}: {e(L(q["reason"]))}, {T("lasted {}", n.duration(q["end"] - q["start"])) if q["end"] else T("still down")}</li>' for q in qs) + "</ul>" if qs else empty(T("None recorded since the dashboard started tracking."))))
     return sheet_template(f"site-{n.slug(s['name'])}", s["name"], badge("warn", BLOCKED) if s.get("blocked") else badge("ok", ", ".join(x for x in (T("live#2"), response_text(s)) if x)) if s["ok"] else badge("crit", T("down")), body, "infra")
@@ -894,6 +951,13 @@ def service_badge(s):
     if s["kind"] in infra.DATABASES or s["kind"] == "Redis":
         return badge("off", T("database"))  # Dokploy does not report the state of databases
     return {"done": badge("ok", T("deployed")), "error": badge("crit", T("with an error")), "running": badge("live", T("deploying")), "idle": badge("off", T("stopped"))}.get(s["st"], badge("off", s["st"] or T("no status")))
+
+
+def deploy_count(idents, w, complete, tag="span"):
+    """'<b>42</b> deploys in 7 days', or 'at least' when older ones may have been lost."""
+    q = sum(x for _, x, _ in infra.deploys(idents, w))
+    t = f'<{tag}>{n.thousands(q)}</{tag}> {"deploy" if q == 1 else "deploys"} {within(w)}'
+    return t if complete else T("At least {}", t)
 
 
 def server_block(d):
@@ -923,13 +987,18 @@ def server_block(d):
                 body += "<h3>Deploys</h3>" + table([(T("When"), ""), (T("What"), ""), (T("Time"), "n"), ("", "")], [[n.when(x["start"]), e(x["title"]) + (f' <span class="mono">{x["com"]}</span>' if x["com"] else ""), n.duration(x["dur"]) if x["dur"] else "", badge({"done": "ok", "error": "crit", "running": "live"}.get(x["st"], "off"), {"done": T("done"), "error": T("failed"), "running": T("now")}.get(x["st"], x["st"]))] for x in deps])
             models += sheet_template(ident, s["name"], service_badge(s), body, "infra")
         t += f'<div class="proj"><h3>{e(proj)}</h3><ul class="svcs">{li}</ul></div>'
-    ds = [x for x in d["deploys"] if x["start"] > time.time() - 30 * 86400]
-    days = [(date.today() - timedelta(29 - i)).isoformat() for i in range(30)]
-    ct = lambda st: [sum(iso_day(x["start"]) == y and (x["st"] == "error") == st for x in ds) for y in days]
-    sr = [{"n": T("Finished"), "c": "var(--c)", "v": ct(False)}, {"n": T("Failed"), "c": "var(--crit)", "v": ct(True)}]
-    if not sum(sr[1]["v"]):
-        sr = sr[:1]
-    g = f'<h3>{T("{} in 30 days", n.plural(len(ds), "deploy", "deploys"))}</h3>{legend(sr) if len(sr) > 1 else ""}{chart("bars", sr, [n.short_date(date.fromisoformat(x)) for x in days], "int", T("Deploys per day"), 110)}'
+    op, ws = f"i-deploys-{d['id']}", infra.deploy_periods([d["id"]])
+
+    def per_day(w):
+        ds = infra.deploys([d["id"]], w)
+        sr = [{"n": T("Finished"), "c": "var(--c)", "v": [q - f for _, q, f in ds]}, {"n": T("Failed"), "c": "var(--crit)", "v": [f for _, _, f in ds]}]
+        if not sum(sr[1]["v"]):
+            sr = sr[:1]
+        return f'{legend(sr) if len(sr) > 1 else ""}{chart("bars", sr, [n.short_date(x) for x, _, _ in ds], "int", T("Deploys per day"), 110)}'
+    count = by_period(op, ws or ["7"], lambda w: deploy_count([d["id"]], w, bool(ws)))
+    g = f'<div class="pick"><h3>{count}</h3>{periods(op, ws, "30") if len(ws) > 1 else ""}</div>{by_period(op, ws or ["7"], per_day)}'
+    if len(ws) < 3:
+        g += f'<p class="detail">{T("Dokploy keeps only the last {} deploys of each service. The count here is complete since {}, and longer periods show up as the history grows.", infra.KEEPS, n.when(infra.deploys_since([d["id"]])))}</p>'
     top = sorted((c for c in d["containers"] if c["mem"]), key=lambda c: -c["mem"])[:7]
     g += f"<h3>{T("Top memory use")}</h3>" + bars([(e(c["name"].split(".")[0][:46]), c["mem"], f"CPU {n.thousands(c['cpu'] or 0, 1)}%") for c in top], n.gb, T("No reading."))
     bk, copies = d["backups"], ""
@@ -962,27 +1031,42 @@ def page_infra():
     ap = T("The fastest right now is {}, at {} ms. The slowest, {}, at {} ms.", e(rap['name']), n.thousands(rap['ms']), e(slowest['name']), n.thousands(slowest['ms'])) if rap and slowest and rap is not slowest else ""
     ls, fs = "", ""
     for u, s in ss.items():
-        v, ds = site_strip(u)
         dom = infra.domains.get(infra.root(u), {})
         td = lambda t, lim: f'<span class="{"short" if t and t - now < lim * 86400 else ""}">{n.duration(t - now) if t else T("no date")}</span>'
-        up = infra.uptime(u, 30)
-        ls += (f'<li class="{"" if s["ok"] else "is-down"}"><div class="who">{badge("warn" if s.get("blocked") else "ok" if s["ok"] else "crit")}<div>{sheet(f"site-{n.slug(s["name"])}", s["name"])}<small>{BLOCKED if s.get("blocked") else e(u.split("//")[1])}</small></div></div>{strip(v, ds, T("{} response time over 24 hours", s["name"]), "tall")}'
-               f'<div class="d"><b>{response_text(s) if s["ok"] else e(L(s["code"]) if isinstance(s["code"], str) else s["code"])}</b><small>{T("response")}</small></div><div class="d"><b>{f"{n.thousands(up, 2 if up < 99.95 else 0)}%" if up is not None else ""}</b><small>{T("uptime, 30d")}</small></div>'
+
+        def row(w):
+            cells = infra.readings(u, w)
+            up, ms, failed = site_numbers(cells)
+            hint = T("{} visits {}, {} failed", n.thousands(infra.totals(cells)[0]), within(w), failed or 0)
+            return (f'{site_strip(s["name"], cells, w, "tall")}<div class="d"><b data-d="{e(hint)}">{ms if s["ok"] else e(L(s["code"]) if isinstance(s["code"], str) else s["code"])}</b><small>{T("response")}</small></div>'
+                    f'<div class="d"><b data-d="{e(hint)}">{up}</b><small>{T("uptime")}{f", {span}" if (span := recorded(cells)) else ""}</small></div>')
+        ls += (f'<li class="{"" if s["ok"] else "is-down"}"><div class="who">{badge("warn" if s.get("blocked") else "ok" if s["ok"] else "crit")}<div>{sheet(f"site-{n.slug(s["name"])}", s["name"])}<small>{BLOCKED if s.get("blocked") else e(u.split("//")[1])}</small></div></div>{by_period("i-sites", SITE_PERIODS, row)}'
                f'<div class="d"><b>{td(s.get("tls_expires"), 14)}</b><small>{T("certificate")}</small></div><div class="d"><b>{td(dom.get("expires"), 45)}</b><small>{T("domain")}</small></div></li>')
         fs += site_sheet(u, s)
-    body = block("Sites", f'<ul class="site-list">{ls}</ul>{fs}' if ls else empty(f"{T("Add one with")} <code>panel site https://…</code>."), "l12", T("One full visit per minute. Click a name for steps, certificate, title and outages"), ident="sites")
+    body = block("Sites", f'<ul class="site-list">{ls}</ul>{fs}' if ls else empty(f"{T("Add one with")} <code>panel site https://…</code>."), "l12", T("One full visit per minute, averaged over the period. Click a name for steps, certificate, title and outages"), periods("i-sites", SITE_PERIODS) if ls else "", "sites")
     body += "".join(server_block(d) for d in infra.servers.values())
     m = infra.machine
     if m.get("ram_total"):
         sr = infra.trend
         nu = "".join(f'<i style="--v:{x / 100:.3f}" data-n="{i}"></i>' for i, x in enumerate(m["per_core"]))
         av = [x for x in (f"{n.plural(m['updates'], T('pending update'), T('pending updates'))}" + (T(", {} security", m['security']) if m.get("security") else "") if m.get("updates") else "", T("needs a reboot") if m.get("reboot") else "", T("up for {}", n.duration(m['up'])), f"kernel {m.get('kernel')}") if x]
-        c = (f'<div class="alive"><div><h3>CPU <b><span data-v="cpu">{m["cpu"] or 0:.0f}</span>%</b></h3><figure class="live" data-live="cpu" data-s="{",".join(map(str, sr["cpu"]))}" aria-label="{T("CPU over the last hour")}"></figure><div class="per_core" role="img" aria-label="{T("Use of each core")}">{nu}</div></div>'
-             f'<div><h3>{T("Memory")} <b><span data-v="ram">{m["ram"]:.0f}</span>%</b></h3><figure class="live" data-live="ram" data-s="{",".join(map(str, sr["ram"]))}" aria-label="{T("Memory over the last hour")}"></figure><p class="detail">{T("{} used of {}, {} cache", n.gb(m["ram_used"]), n.gb(m["ram_total"]), n.gb(m["cache"]))}</p></div>'
-             f'<div><h3>{T("Network")} <b><span data-v="rx">0</span></b></h3><figure class="live" data-live="rx" data-s="{",".join(map(str, sr["rx"]))}" aria-label="{T("Download over the last hour")}"></figure><p class="detail">{T("receiving, and sending")} <span data-v="tx">0</span></p></div>'
+        live = {"cpu": f'<h3>CPU <b><span data-v="cpu">{m["cpu"] or 0:.0f}</span>%</b></h3><figure class="live" data-live="cpu" data-s="{",".join(map(str, sr["cpu"]))}" aria-label="{T("CPU over the last hour")}"></figure><div class="per_core" role="img" aria-label="{T("Use of each core")}">{nu}</div>',
+                "ram": f'<h3>{T("Memory")} <b><span data-v="ram">{m["ram"]:.0f}</span>%</b></h3><figure class="live" data-live="ram" data-s="{",".join(map(str, sr["ram"]))}" aria-label="{T("Memory over the last hour")}"></figure><p class="detail">{T("{} used of {}, {} cache", n.gb(m["ram_used"]), n.gb(m["ram_total"]), n.gb(m["cache"]))}</p>',
+                "rx": f'<h3>{T("Network")} <b><span data-v="rx">0</span></b></h3><figure class="live" data-live="rx" data-s="{",".join(map(str, sr["rx"]))}" aria-label="{T("Download over the last hour")}"></figure><p class="detail">{T("receiving, and sending")} <span data-v="tx">0</span></p>'}
+
+        def usage(k, label):
+            def one(w):
+                if w == "1h":
+                    return live[k]
+                avg, st, detail = machine_past(k, w, label)
+                if k == "rx" and avg:
+                    detail = f'{T("received")} {detail}. {T("Sent: {}", machine_past("tx", w, "")[0])}'
+                return f'<h3>{label} <b>{avg}</b></h3>{st}<p class="detail">{detail}</p>'
+            return f'<div>{by_period("i-machine", MACHINE_PERIODS, one)}</div>'
+        c = (f'<div class="alive">{usage("cpu", "CPU")}{usage("ram", T("Memory"))}{usage("rx", T("Network"))}'
              f'<div>{meter(T("Disk"), m["disk_pct"], T("{} of {}", n.gb(m["disk_used"]), n.gb(m["disk_total"])))}<p class="detail">{e(", ".join(av))}</p><p class="detail">{T("Load {}", " / ".join(n.thousands(x, 2) for x in m["load_avg"]))}</p></div></div>'
              + table([(T("Program"), ""), ("CPU", "n"), (T("Memory"), "n"), (T("Processes"), "n")], [[f"<strong>{e(p['name'])}</strong>", f"{n.thousands(p['cpu'], 1)}%", n.gb(p["mem"]), str(p["n"])] for p in infra.top_procs], empty=T("Measuring programs…")))
-        body += block(T("This machine"), c, "l8 machine full", T("{}, live", e(socket.gethostname())), ident="machine")
+        body += block(T("This machine"), c, "l8 machine full", T("{}, live", e(socket.gethostname())), periods("i-machine", MACHINE_PERIODS), "machine")
     li = ""
     for p in infra.network:
         expiring = p["exp"] and p["exp"] < now
@@ -990,14 +1074,14 @@ def page_infra():
         li += f'<li><div><strong>{e(p["name"])}</strong><small>{e(p["so"])} · {e(p["ip"])}{T(" · key expired") if expiring else f" {T("· key until {:%m/%d}", datetime.fromtimestamp(p["exp"]))}" if p["exp"] and p["exp"] - now < 60 * 86400 else ""}</small></div>{st}</li>'
     if li:
         body += block(T("Your tailnet"), f'<ul class="conns">{li}</ul>', "l4 scroll follow", T("{} of {} devices online", sum(p['on'] for p in infra.network), len(infra.network)))
-    days, side = [date.today() - timedelta(29 - i) for i in range(30)], ""
-    ds = collections.defaultdict(list)
-    for d in infra.servers.values():
-        for x in d["deploys"]:
-            ds[iso_day(x["start"])].append(x["st"] == "error")
-    vs = [ds.get(d.isoformat(), []) for d in days]
-    if any(vs):
-        side = skyline([len(v) for v in vs], [f"{n.short_date(d)}, {n.plural(len(v), 'deploy', 'deploys')}" + (T(", {} failed", sum(v)) if sum(v) else "") for d, v in zip(days, vs)], f"<b>{sum(map(len, vs))}</b> {T("deploys in 30 days")}")
+    side, ids = "", list(infra.servers)
+    if any(infra.deploy_log.get(i, {}).get("d") for i in ids):
+        ws = infra.deploy_periods(ids)
+
+        def towers(w):
+            ds = infra.deploys(ids, w)
+            return skyline([q for _, q, _ in ds], [f"{n.short_date(d)}, {n.plural(q, 'deploy', 'deploys')}" + (T(", {} failed", f) if f else "") for d, q, f in ds], deploy_count(ids, w, bool(ws), "b"))
+        side = (periods("i-deploys", ws, "30") if len(ws) > 1 else "") + by_period("i-deploys", ws or ["7"], towers)
     return screen("infra", f'<div class="grid">{body}</div>', headline, ap, side)
 
 
