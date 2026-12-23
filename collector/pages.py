@@ -1,4 +1,5 @@
 """The seven pages of the dashboard. Only HTML is built here: the data comes ready from the collectors."""
+import bisect
 import collections
 import hashlib
 import re
@@ -508,15 +509,12 @@ def today():
     # agents
     lin, at = "", sum(x["active"] for a in ag.roster for x in a["sessions"])
     for a in ag.roster:
-        v = ag.activity(a["name"])
-        v = [v[i] + v[i + 1] for i in range(0, 96, 2)]
-        b = int(time.time() // 900)
         live_values = sum(x["active"] for x in a["sessions"])
         st = badge("live", T("working")) if live_values else badge("off", T("off")) if a["on"] is False else badge("ok", n.plural(len(a["sessions"]), T("session"), T("sessions")) if a["sessions"] else a.get("note") or T("idle"))
-        lin += f'<li><strong>{e(a["name"])}</strong>{strip([x or None for x in v], [T("{}, {} activity", clock((b - 95 + 2 * i) * 900), T("with") if x else T("no")) for i, x in enumerate(v)], T("{} activity over 24 hours", a["name"]))}{st}</li>'
+        lin += f'<li><strong>{e(a["name"])}</strong><div class="when">{by_period("t-agents", ag.WINDOWS, lambda w: activity_strip(a["name"], w, {"24h": 2, "7": 16}[w]))}</div>{st}</li>'
     next_at = next((a for a in ag.automations if a["on"] and a["next_at"] and a["next_at"] > time.time()), None)
     pcs.append(tile("agents", n.plural(at, T("session working"), T("sessions working")) if at else T("Agents idle"), "/agents", f'<ul class="scheduled">{lin}</ul>'
-                    + (f'<p class="line">{T("Next:")} <strong>{e(next_at["name"])}</strong>, {n.when(next_at["next_at"])}</p>' if next_at else ""), "p-agents"))
+                    + (f'<p class="line">{T("Next:")} <strong>{e(next_at["name"])}</strong>, {n.when(next_at["next_at"])}</p>' if next_at else ""), "p-agents", periods("t-agents", ag.WINDOWS), "a-activity:t-agents"))
     # code
     rs = gh.data.get("repos", [])
     if rs:
@@ -580,18 +578,48 @@ def ai_account(k, c):
     return block(f'<small>{ai.PROV[c["prov"]]}</small>{e(c["name"])}', body, f"account{' featured' if ap and ap['p'] >= ai.CRITICAL_AT else ''}", "", plan + f'<span class="detail">via {e(f" {T('and')} ".join(map(L, c["sources"])))}</span>', ident)
 
 
-def usage_series(since, step, cuts):
-    """Tokens per tool summed in intervals of `step` seconds."""
+def usage_series(starts):
+    """Tokens per tool in consecutive intervals; the last one runs until now."""
     out = []
     for f, color in TOOLS.items():
-        u, v = ai.usage.get(f, {}), [0] * cuts
-        for b, x in u.items():
-            i = int((b * 900 - since) // step)
-            if 0 <= i < cuts:
+        v = [0] * len(starts)
+        for b, x in ai.usage.get(f, {}).items():
+            i = bisect.bisect_right(starts, b * 900) - 1
+            if i >= 0:
                 v[i] += x[1]
         if sum(v):
             out.append({"n": f, "c": color, "v": v})
     return out
+
+
+def intervals(w):
+    """The bars of a period, hours in 24 h and days in the others: (when each one starts, its label)."""
+    a = ai.reach(w)[0]
+    if w == "24h":
+        ts = [a + i * 3600 for i in range(24)]
+        return ts, [f"{datetime.fromtimestamp(t).hour}h" for t in ts]
+    first = date.fromtimestamp(a)
+    ds = [first + timedelta(i) for i in range((date.today() - first).days + 1)]
+    return [datetime(d.year, d.month, d.day).timestamp() for d in ds], [f"{n.DOW[d.weekday()]} {n.short_date(d)}" if w == "7" else n.short_date(d) for d in ds]
+
+
+def versus(at, before, fmt):
+    """Change against the period before, in plain ink: using more is neither good nor bad. Empty without a full period to compare with."""
+    if not before:
+        return ""
+    return f' <span class="against" data-d="{T("Period before, up to the same time: {}", fmt(before))}">{delta(at, before).replace("delta good", "delta").replace("delta bad", "delta")}</span>'
+
+
+def use_totals(w, v, was, *more):
+    """Requests, tokens, generated and cache of a period: the numbers above a chart."""
+    was = was or [0] * 4
+    rows = [(n.compact(v[1]), T("tokens {}", within(w)) + versus(v[1], was[1], n.compact)), *more]
+    return '<div class="kp">' + "".join(f"<div><b>{x}</b><span>{t}</span></div>" for x, t in (*rows, (f"{100 * v[3] / v[1]:.0f}%" if v[1] else "0%", T("read from cache")))) + "</div>"
+
+
+def records_note(first, w):
+    """Said when the period asks for more than what there is."""
+    return f'<p class="detail">{T("Records start on {}.", n.short_date(datetime.fromtimestamp(first)))}</p>' if first and date.fromtimestamp(first) > date.fromtimestamp(ai.reach(w)[0]) else ""
 
 
 def nine_error(t):
@@ -619,59 +647,79 @@ def page_ai():
         lead = (f"{T("{:.0f}% left ({}).", 100 - j['p'], e(L(j['r']).lower()))} " + (f"{T("It does not renew until {}.", n.when(j['z']))} " if r and r["runs_out"] and j["z"] else "") + (T("With room to spare: {}.", e(', '.join(slack))) if slack else ""))
     blocks = f'<div class="accounts">{"".join(ai_account(k, c) for k, c in cs)}</div>'
     # tokens
-    now, z = time.time(), n.midnight()
-    h0 = (now // 3600 - 23) * 3600
-    figs = ""
-    for op, since, step, q, label in (("24h", h0, 3600, 24, lambda t: f"{datetime.fromtimestamp(t).hour}h"), ("7d", n.midnight(-6), 86400, 7, lambda t: f"{n.DOW[datetime.fromtimestamp(t).weekday()]} {n.short_date(datetime.fromtimestamp(t))}"),
-                                     ("30d", n.midnight(-29), 86400, 30, lambda t: f"{n.short_date(datetime.fromtimestamp(t))}")):
-        s = usage_series(since, step, q)
-        figs += f'<div data-se="period={op}">{legend(s) if len(s) > 1 else ""}{chart("bars", s, [label(since + i * step) for i in range(q)], "tok", T("Tokens by tool"), 390) if s else empty(T("No use recorded."))}</div>'
-    b0 = z // 900
-    tot = [sum(x[i] for u in ai.usage.values() for b, x in u.items() if b >= b0) for i in range(4)]
-    kp = "".join(f'<div><b>{v}</b><span>{t}</span></div>' for v, t in ((n.compact(tot[1]), T("tokens today")), (n.thousands(tot[0]), T("replies")), (n.compact(tot[2]), T("tokens generated")), (f"{100 * tot[3] / tot[1]:.0f}%" if tot[1] else "0%", T("read from cache"))))
-    blocks += block(T("Tokens by tool"), f'<div class="kp">{kp}</div>{figs}', "l8", T("Read from each tool's own logs on this machine"), choices("period", [("24h", "24 h"), ("7d", T("7 days")), ("30d", T("30 days"))], T("Period")))
-    figs = ""
+    now = time.time()
+
+    def tokens(w):
+        a, b0, b1 = ai.reach(w)
+        total = lambda since, until: [sum(x[i] for u in ai.usage.values() for b, x in u.items() if since <= b * 900 < until) for i in range(4)]
+        v, was = total(a, now), total(b0, b1) if ai.covered(b0) else [0] * 4
+        ts, labels = intervals(w)
+        s = usage_series(ts)
+        return (use_totals(w, v, was, (n.thousands(v[0]), T("replies") + versus(v[0], was[0], n.thousands)), (n.compact(v[2]), T("tokens generated") + versus(v[2], was[2], n.compact)))
+                + (f'{legend(s) if len(s) > 1 else ""}{chart("bars", s, labels, "tok", T("Tokens by tool"), 390)}{records_note(ai.first_use(), w)}' if s else empty(T("No use recorded."))))
+
     color = lambda f: f'<i class="swatch" style="background:{TOOLS.get(f, "var(--text3)")}"></i>'
-    for op, start in (("24h", iso_day(now)), ("7d", iso_day(n.midnight(-6))), ("30d", iso_day(n.midnight(-29)))):
-        ls, ml = [], {}
-        for (f, p), days in ai.projects.items():
-            v = [sum(x[i] for d, x in days.items() if d >= start) for i in range(3)]
-            if v[1]:
-                ls.append((f"{color(f)}{e(p)}", v[1], f"{f}{T(", {} replies", n.thousands(v[0])) if v[0] else ''}"))
-        for (f, m), days in ai.log_models.items():
-            x = ml.setdefault(m, [0, 0, 0, {}])
-            for d, v in days.items():
-                if d >= start:
-                    for i in range(3):
-                        x[i] += v[i]
-                    x[3][f] = x[3].get(f, 0) + v[1]
-        mo = [(f"{color(max(x[3], key=x[3].get))}{e(m)}", x[1], T("{} generated, {}", n.compact(x[2]), ', '.join(sorted(x[3], key=lambda f: -x[3][f]))) if x[2] else ", ".join(x[3])) for m, x in ml.items() if x[1]]
-        figs += (f'<div data-se="period={op}"><div data-se="by=project">{bars(sorted(ls, key=lambda x: -x[1])[:10], n.compact)}</div>'
-                 f'<div data-se="by=model">{bars(sorted(mo, key=lambda x: -x[1])[:10], n.compact)}</div></div>')
-    blocks += block(T("Where they were spent"), figs, "l4", T("For the period selected here"), choices("by", [("project", T("Project")), ("model", T("Model"))], T("View by")))
+
+    def where(w):
+        since, ls, ml = ai.reach(w)[0] // 900, [], {}
+        for (f, p), use in ai.projects.items():
+            v = [x for b, x in use.items() if b >= since]
+            tk, q = sum(x[1] for x in v), sum(x[0] for x in v)
+            if tk:
+                ls.append((f"{color(f)}{e(L(p))}", tk, f"{f}{T(', {} replies', n.thousands(q)) if q else ''}"))
+        for (f, m), use in ai.log_models.items():
+            v = [x for b, x in use.items() if b >= since]
+            x = ml.setdefault(m, [0, {}])
+            x[0] += sum(y[2] for y in v)
+            x[1][f] = sum(y[1] for y in v)
+        mo = []
+        for m, (out, by) in ml.items():
+            fs = sorted((f for f in by if by[f]), key=lambda f: -by[f])
+            if fs:
+                mo.append((f"{color(fs[0])}{e(m)}", sum(by.values()), T("{} generated, {}", n.compact(out), ", ".join(fs)) if out else ", ".join(fs)))
+        top = lambda rows: bars(sorted(rows, key=lambda x: -x[1])[:10], n.compact)
+        return f'<div data-se="by=project">{top(ls)}</div><div data-se="by=model">{top(mo)}</div>'
+    blocks += block(T("Tokens by tool"), by_period("period", ai.WINDOWS, tokens), "l8", T("Read from each tool's own logs on this machine"), periods("period", ai.WINDOWS))
+    blocks += block(T("Where they were spent"), by_period("period", ai.WINDOWS, where), "l4", T("For the period selected here"), choices("by", [("project", T("Project")), ("model", T("Model"))], T("View by")))
     # 9router
     R = ai.router
     if R:
-        hs = collections.Counter()
-        for h in R["hours"]:
-            hs[h["h"]] += h["n"]
-        h1 = int(now // 3600)
-        last = [h1 - 47 + i for i in range(48)]
-        kp = "".join(f'<div><b>{v}</b><span>{t}</span></div>' for v, t in ((n.thousands(R["n"]), T("requests today")), (n.compact(R["tk"]), "tokens"), (n.usd(R["usd"]), T("at API prices")), (f"{R['ms']} ms", T("to respond"))))
-        rows = [[f"<strong>{e(m['m'])}</strong>", e(m["p"]), n.thousands(m["n"]), n.compact(m["tk"] or 0), f"{100 * (m['c'] or 0) / m['tk']:.0f}%" if m["tk"] else "", (lambda l: f"{n.thousands(l['ttft'] / 1000, 1)} s" if l else "")(R["lat"].get(m["m"])),
-                 (lambda l: f"{n.thousands(l['p95'] / 1000, 1)} s" if l else "")(R["lat"].get(m["m"])), n.usd(m["usd"] or 0)] for m in R["models"]["7d"]]
-        body = (f'<div class="kp">{kp}</div>' + chart("bars", [{"n": T("Requests"), "c": "var(--c)", "v": [hs.get(h, 0) for h in last]}], [f"{n.DOW[datetime.fromtimestamp(h * 3600).weekday()]} {datetime.fromtimestamp(h * 3600).hour}h" for h in last], "int", T("Requests per hour in 9router, 48 hours"), 170)
-                 + table([(T("Model, 7 days"), ""), (T("Provider"), ""), (T("Requests"), "n"), ("Tokens", "n"), (T("From cache"), "n"), (T("First token"), "n"), (T("95% within"), "n"), (T("At API prices"), "n")], rows[:9]))
-        blocks += block("9router", body, "l8", T("API prices are only a reference: your accounts are subscriptions"), badge("ok", T("live#2")) if R["ok"] else badge("crit", T("not responding")), "router")
-        cx = []
-        for c in sorted(R["conns"], key=lambda c: (not c["active"], c["st"] in ("active", None), -c["tk"])):
-            st = badge("off", T("off#2")) if not c["active"] else badge("ok", T("active")) if c["st"] in ("active", None) else badge("warn", nine_error(c["error"]))
-            cx.append(f'<li><div><strong>{e(c["p"])}</strong><small>{e(c["name"].split("@")[0])}</small></div><span>{n.compact(c["tk"]) if c["tk"] else ""}</span>{st}</li>')
-        cl = bars([(e(c["k"]), c["tk"] or 0, T("{} requests, {}", n.thousands(c['n']), n.ago(n.epoch(c['t'] if c['t'].endswith('Z') else c['t'] + 'Z')))) for c in R["clients"]], n.compact)
-        blocks += block(T("Connections and clients"), f'<h3>{T("Who used it in 7 days")}</h3>{cl}<h3>{T("{} connections", len(R["conns"]))}</h3><ul class="conns">{"".join(cx)}</ul>', "l4 scroll follow")
-    m0 = (int(now // 1800) - 47) * 1800
-    vs = [sum(x["v"][i] for x in usage_series(m0, 1800, 48)) for i in range(48)]
-    side = skyline(vs, [f"{clock(m0 + i * 1800)}, {n.compact(v)} tokens" for i, v in enumerate(vs)], f"<b>{n.compact(sum(vs))}</b> {T("tokens in 24 hours")}") if sum(vs) else ""
+        seconds = lambda v: f"{n.thousands(v / 1000, 1)} s" if v else ""
+
+        def through(w):
+            r = R["by"][w]
+            v, was = r["tot"], r["was"] or [0] * 6
+            ts, labels = intervals(w)
+            c = [0] * len(ts)
+            for b, q in R["blocks"].items():
+                i = bisect.bisect_right(ts, b * 900) - 1
+                if i >= 0:
+                    c[i] += q
+            top = sorted(r["models"].items(), key=lambda x: -x[1][1])[:9]
+            cols = [(T("Model"), ""), (T("Provider"), ""), (T("Requests"), "n"), ("Tokens", "n"), (T("From cache"), "n"), (T("At API prices"), "n")]
+            rows = [[f"<strong>{e(m)}</strong>", e(p), n.thousands(x[0]), n.compact(x[1]), f"{100 * x[3] / x[1]:.0f}%" if x[1] else "", n.usd(x[4])] for (m, p), x in top]
+            if w == "24h":  # 9router keeps only its latest response times
+                cols[5:5] = [(T("First token"), "n"), (T("95% within"), "n")]
+                for l, ((m, _), _) in zip(rows, top):
+                    l[5:5] = [seconds(R["lat"].get(m, {}).get(k)) for k in ("ttft", "p95")]
+            return (use_totals(w, v, was, (n.thousands(v[0]), T("requests") + versus(v[0], was[0], n.thousands)), (n.usd(v[4]), T("at API prices") + versus(v[4], was[4], n.usd)))
+                    + (chart("bars", [{"n": T("Requests"), "c": "var(--c)", "v": c}], labels, "int", T("Requests in 9router"), 170) + records_note(R["since"], w) + table(cols, rows) if v[0] else empty(T("No use recorded."))))
+
+        def connections(w):
+            r, li = R["by"][w], ""
+            tk = lambda c: r["conns"].get(c["id"], [0, 0])[1]
+            for c in sorted(R["conns"], key=lambda c: (not c["active"], c["st"] in ("active", None), -tk(c))):
+                st = badge("off", T("off#2")) if not c["active"] else badge("ok", T("active")) if c["st"] in ("active", None) else badge("warn", nine_error(c["error"]))
+                li += f'<li><div><strong>{e(c["p"])}</strong><small>{e(c["name"].split("@")[0])}</small></div><span>{n.compact(tk(c)) if tk(c) else ""}</span>{st}</li>'
+            cl = bars([(e(L(k) if k == "no key" else k), x[1], T("{} requests, {}", n.thousands(x[0]), n.ago(x[5]))) for k, x in sorted(r["clients"].items(), key=lambda x: -x[1][1])], n.compact)
+            return f'<h3>{T("Who used it")}</h3>{cl}<h3>{T("{} connections", len(R["conns"]))}</h3><ul class="conns">{li}</ul>'
+        st = badge("ok", T("live, {} ms", R["ms"])) if R["ok"] else badge("crit", T("not responding"))
+        blocks += block("9router", by_period("a-router", ai.WINDOWS, through), "l8", T("API prices are only a reference: your accounts are subscriptions"), st + periods("a-router", ai.WINDOWS), "router")
+        blocks += block(T("Connections and clients"), by_period("a-router", ai.WINDOWS, connections), "l4 scroll follow", T("For the period selected here"))
+    h0 = int(ai.reach("24h")[0])
+    ts = list(range(h0, int(now) + 1, 1800))
+    vs = [sum(v) for v in zip(*(x["v"] for x in usage_series(ts)))]
+    side = skyline(vs, [f"{clock(t)}, {n.compact(v)} tokens" for t, v in zip(ts, vs)], f"<b>{n.compact(sum(vs))}</b> {T("tokens in 24 hours")}") if vs else ""
     return screen("ai", f'<div class="grid">{blocks}</div>', headline, lead, side)
 
 
@@ -714,6 +762,18 @@ def session_row(x):
     return f'<li class="{"active" if x["active"] else ""}">{badge("live" if x["active"] else "ok", T("working") if x["active"] else T("open"))}<div><strong>{title}</strong><small>{" · ".join(detail)}</small>{speech}</div></li>'
 
 
+def cell_hints(w, cell, texts):
+    """Names each cell of a period by its time, with the day when there is more than one."""
+    a = ai.reach(w)[0]
+    ts = [datetime.fromtimestamp(a + i * cell * 900) for i in range(len(texts))]
+    return [f"{f'{t:%H:%M}' if w == '24h' else f'{n.DOW[t.weekday()]} {t:%H:%M}'}, {x}" for t, x in zip(ts, texts)]
+
+
+def activity_strip(name, w, cell, cls=""):
+    v = ag.activity(name, w, cell)
+    return strip([x or None for x in v], cell_hints(w, cell, [T("{} activity", T("with") if x else T("no")) for x in v]), T("{} activity {}", name, within(w)), cls)
+
+
 def page_agents():
     at = [(a, x) for a in ag.roster for x in a["sessions"] if x["active"]]
     prec, tr, expected = ([i for i in ag.items if i["st"] in st] for st in (("needs_you",), ("working",), ("waiting", "planned")))
@@ -726,21 +786,23 @@ def page_agents():
     next_at = next((a for a in ag.automations if a["on"] and a["next_at"] and a["next_at"] > time.time()), None)
     if next_at:
         ap.append(T("Next automation {}: {}", n.when(next_at['next_at']), full_stop(next_at['name'])))
-    b, cards, ats = int(time.time() // 900), "", [ag.activity(a["name"]) for a in ag.roster]
-    for a, v in zip(ag.roster, ats):
+    def stretch(name, w):
+        since = ai.reach(w)[0]
+        tk = sum(x[1] for b, x in ai.usage.get(name, {}).items() if b * 900 >= since)
+        day = datetime.fromtimestamp(since)
+        return (activity_strip(name, w, {"24h": 1, "7": 8}[w], "tall") + f'<div class="axis24"><span>{T("24 h ago") if w == "24h" else f"{n.DOW[day.weekday()]} {n.short_date(day)}"}</span>'
+                + (f"<span>{n.compact(tk)} tokens</span>" if tk else "") + f'<span>{T("now")}</span></div>')
+    cards = ""
+    for a in ag.roster:
         live_values = any(x["active"] for x in a["sessions"])
         st = badge("live", T("working")) if live_values else badge("off", T("off")) if a["on"] is False else badge("warn", T("no reading")) if a["on"] is None else badge("ok", T("on"))
         ver = ag.versions.get(a["name"])
-        tk = sum(x[1] for bb, x in ai.usage.get(a["name"], {}).items() if bb >= n.midnight() // 900)
         info = [T("version {}", ver['v']) + (T(", {} is out", ver['latest']) if ver["latest"] else "")] if ver else []
-        if tk:
-            info.append(T("{} tokens today", n.compact(tk)))
         if a.get("note"):
             info.append(a["note"])
         for k, s in (a.get("platforms") or {}).items():
             info.append(f"{k.capitalize()} {T('connected') if s == 'connected' else s}")
-        cards += block(e(a["name"]), strip([x or None for x in v], [T("{}, {} activity", clock((b - 95 + i) * 900), T('with') if x else T('no')) for i, x in enumerate(v)], T("{} activity over 24 hours", a['name']), "tall")
-                       + f'<div class="axis24"><span>{T("24 h ago")}</span><span>{T("now")}</span></div>' + (f'<ul class="session">{"".join(session_row(x) for x in a["sessions"])}</ul>' if a["sessions"] else empty(T("No open session.")))
+        cards += block(e(a["name"]), by_period("a-activity", ag.WINDOWS, lambda w: stretch(a["name"], w)) + (f'<ul class="session">{"".join(session_row(x) for x in a["sessions"])}</ul>' if a["sessions"] else empty(T("No open session.")))
                        + (f'<p class="detail">{e(", ".join(info))}</p>' if info else ""), "agent full" if live_values else "agent", "", st)
     body = f'<div class="ags5">{cards}</div>'
 
@@ -770,8 +832,12 @@ def page_agents():
         vs += f'<li><strong>{T("This dashboard")}</strong><b>{e(at["version"])}</b>{badge("warn", T("did not update")) if at.get("error") else badge("ok", T("up to date"))}</li>'
     if vs:
         body += block(T("Installed versions"), f'<ul class="versions">{vs}</ul>' + (f'<p class="detail">{e(T(*at["error"]))}</p>' if at.get("error") else ""), "l12", ident="versions")
-    who = [[a["name"] for a, v in zip(ag.roster, ats) if v[2 * i] or v[2 * i + 1]] for i in range(48)]
-    side = skyline([len(q) for q in who], [f"{clock((b - 95 + 2 * i) * 900)}, {', '.join(q) or T('nobody')}" for i, q in enumerate(who)], f"<b>{len({x for q in who for x in q})}</b> {T("agents active over 24 hours")}") if any(who) else ""
+
+    def crowd(w):
+        cell = {"24h": 2, "7": 16}[w]
+        who = [[name for name, x in xs if x] for xs in zip(*([(a["name"], x) for x in ag.activity(a["name"], w, cell)] for a in ag.roster))]
+        return skyline([len(q) for q in who], cell_hints(w, cell, [", ".join(q) or T("nobody") for q in who]), f"<b>{len({x for q in who for x in q})}</b> {T("agents active {}", within(w))}")
+    side = periods("a-activity", ag.WINDOWS) + by_period("a-activity", ag.WINDOWS, crowd) if ag.roster else ""
     return screen("agents", f'<div class="grid">{body}</div>', headline, " ".join(ap), side)
 
 

@@ -102,19 +102,15 @@ PROJECTS = ["trail-notes", "copper-kettle", "atlas-docs", "lumen-site", "infra"]
 block = int(NOW // 900)
 for tool, w in WEIGHT.items():
     u = ai.usage.setdefault(tool, {})
-    for b in range(block - 96 * 30, block + 1):
+    for b in range(block - 96 * 32, block + 1):
         a = wave(b * 900) * (.45 if datetime.fromtimestamp(b * 900).weekday() > 4 else 1) * w
         if rnd.random() < a * .8:
             calls = max(1, int(rnd.gammavariate(2, 9) * a))
             u[b] = [calls, calls * rnd.randint(28000, 61000), calls * rnd.randint(300, 900), calls * rnd.randint(20000, 40000)]
-    for back in range(30):
-        tk = sum(v[1] for b, v in u.items() if date.fromtimestamp(b * 900) == today - timedelta(back))
-        for names, store, extra in ((PROJECTS, ai.projects, 0), (MODELS[tool], ai.log_models, 1)):
-            parts = [rnd.random() / (i + 1) for i in range(len(names))]
-            for p, name in zip(parts, names):
-                t = int(tk * p / sum(parts))
-                if t:
-                    store.setdefault((tool, name), {})[iso(back)] = [t // 45000 + 1, t, t // 70, *([t * 7 // 10] if extra else [])]
+    for names, store in ((PROJECTS, ai.projects), (MODELS[tool], ai.log_models)):
+        for b, v in u.items():  # one project and one model at a time, changing every few hours
+            k = random.Random(f"{names} {b // 12}").choices(names, [1 / (i + 1) for i in range(len(names))])[0]
+            store.setdefault((tool, k), {})[b] = v
 
 TITLES = ["Speed up the image pipeline", "Fix checkout totals with coupons", "Write the migration for product variants", "Review the caching headers", "Add trail difficulty filters", "Investigate slow search queries",
           "Upgrade Next.js and React", "Draft the release notes", "Refactor the payment webhook", "Make the map work offline", "Split the monolith router", "Tidy up the design tokens", "Find the memory leak in the worker", "Add e2e tests for sign-up"]
@@ -128,15 +124,16 @@ for i in range(36):
     ai.sessions.append({"tool": tool, "id": hexid(32), "title": TITLES[i % len(TITLES)], "where": PROJECTS[i % len(PROJECTS)], "start": end - dur, "end": end, "n": tk // 45000, "tk": tk, "out": tk // 70,
                         "subs": rnd.choice([0, 0, 0, 2, 5]), "m": m, "b": b, "ms": {m: [tk // 45000, tk, tk // 70, tk * 7 // 10]}})
 
-hours = [{"h": int(NOW // HOUR) - i, "p": p, "n": int(40 * wave(NOW - i * HOUR) * w * rnd.uniform(.5, 1.5)), "tk": rnd.randint(300_000, 4_000_000), "usd": round(rnd.uniform(.4, 6), 2)} for i in range(48) for p, w in (("claude", 1), ("codex", .5))]
-models = [{"m": m, "p": p, "n": q, "tk": q * 41_000, "o": q * 620, "c": q * 30_000, "usd": round(q * usd, 2), "t": datetime.fromtimestamp(NOW - s, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-          for m, p, q, usd, s in (("claude-opus-5-6", "claude", 412, .19, 40), ("gpt-6.3-astra", "codex", 236, .12, 300), ("claude-sonnet-5-6", "claude", 188, .06, 900), ("gemini-3.5-pro", "antigravity", 41, .05, 5200))]
-conn = lambda p, name, q, error=None, st="active": {"p": p, "name": name, "kind": "oauth", "active": True, "st": st, "error": error, "te": NOW - 700 if error else None, "n": q, "tk": q * 41_000, "t": NOW - rnd.randint(20, 5000) if q else None}
-conns = [conn("claude", "Work", 388), conn("claude", "Studio", 212), conn("codex", "Work", 236), conn("codex", "Lab", 0, "[429]: usage limit reached", "unavailable"), conn("antigravity", "Personal", 41)]
-ai.router.update(ok=True, ms=21, n=sum(m["n"] for m in models), tk=sum(m["tk"] for m in models), usd=round(sum(m["usd"] for m in models), 2), last=NOW - 40, hours=hours,
-                 days=[{"d": iso(i), "n": rnd.randint(500, 1100), "tk": rnd.randint(20, 60) * 1_000_000, "usd": round(rnd.uniform(40, 130), 2)} for i in range(14)],
-                 models={"today": models, "7d": [{**m, "n": m["n"] * 6, "tk": m["tk"] * 6, "o": m["o"] * 6, "c": m["c"] * 6, "usd": round(m["usd"] * 6, 2)} for m in models]},
-                 clients=[{"k": "editor", "n": 610, "tk": 24_000_000, "t": models[0]["t"]}, {"k": "nightly-jobs", "n": 267, "tk": 9_000_000, "t": models[2]["t"]}], conns=conns,
+ROUTES = [("claude-opus-5-6", "claude", ("Work", "Studio"), 10, .19), ("gpt-6.3-astra", "codex", ("Work",), 6, .12), ("claude-sonnet-5-6", "claude", ("Studio", "Work"), 5, .06), ("gemini-3.5-pro", "antigravity", ("Personal",), 1, .05)]
+for b in range(block - 96 * 63, block + 1):
+    a = wave(b * 900, .05) * (.5 if datetime.fromtimestamp(b * 900).weekday() > 4 else 1) * (1 - .3 * (block - b) / 6048)  # a little more every week
+    for m, p, names, w, usd in ROUTES:
+        q = int(a * w * rnd.uniform(.3, 1.5))
+        if q:
+            ai.spent[(b, m, p, f"{p}:{rnd.choices(names, [3, 1][:len(names)])[0]}", rnd.choices(["editor", "nightly-jobs"], [5, 2])[0])] = [q, q * 41_000, q * 620, q * rnd.randint(27_000, 33_000), q * usd * rnd.uniform(.8, 1.2), min(NOW - 40, b * 900 + 800)]
+conn = lambda p, name, error=None, st="active": {"id": f"{p}:{name}", "p": p, "name": name, "kind": "oauth", "active": True, "st": st, "error": error, "te": NOW - 700 if error else None}
+conns = [conn("claude", "Work"), conn("claude", "Studio"), conn("codex", "Work"), conn("codex", "Lab", "[429]: usage limit reached", "unavailable"), conn("antigravity", "Personal")]
+ai.router.update(ok=True, ms=21, **ai.router_periods({"editor": "editor", "nightly-jobs": "nightly-jobs"}, NOW - 63 * DAY), conns=conns,
                  lat={"claude-opus-5-6": {"ttft": 2480, "p95": 9100, "n": 412}, "gpt-6.3-astra": {"ttft": 1910, "p95": 7400, "n": 236}, "claude-sonnet-5-6": {"ttft": 1130, "p95": 4200, "n": 188}, "gemini-3.5-pro": {"ttft": 1640, "p95": 6900, "n": 41}},
                  failures=[c for c in conns if c["error"]])
 
@@ -172,7 +169,7 @@ every = lambda h: T("every day, {}", agents.at(h, "0"))
 agents.automations[:] = [auto("Morning report", "Night Watch", 8, every(8)), auto("Issue triage", "Bug Triage", 14, every(14)), auto("Check scheduled posts", "Content Editor", 18, every(18)), auto("Verify backups", "Night Watch", 22, every(22))]
 agents.runs[:] = [{"title": a["name"], "st": "completed", "t": midnight + h * HOUR, "bot": a["bot"], "error": None} for a, h in zip(agents.automations, (8, 14, 18, 22)) if midnight + h * HOUR < NOW]
 agents.versions.update({"Claude Code": {"v": "2.1.355", "latest": None, "checked": True}, "Codex": {"v": "0.98.0", "latest": "0.99.1", "checked": True}, "Orca": {"v": "1.4.2", "latest": None, "checked": True}, "Hermes": {"v": "3.8.0", "latest": None, "checked": True}})
-for b in range(block - 96, block + 1):
+for b in range(block - 96 * 7, block + 1):
     if rnd.random() < wave(b * 900, .25) * .6:
         agents.orca_n[b] = rnd.randint(4, 60)
     if rnd.random() < .3:

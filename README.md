@@ -40,7 +40,7 @@ Personal Panel opens with what needs you: the meeting about to start, the plan a
 <td width="50%" valign="top">
 <img src="docs/images/ai.png" alt="AI page: the headline says which plan runs out today, and at what time">
 <h3>AI</h3>
-How much is left in each Claude, Codex and Antigravity account, and <b>when it runs out</b> at the current pace. Tokens by tool, project and model, plus <a href="https://github.com/decolua/9router">9router</a>.
+How much is left in each Claude, Codex and Antigravity account, and <b>when it runs out</b> at the current pace. Tokens by tool, project and model, plus <a href="https://github.com/decolua/9router">9router</a>, in 24 hours, 7 days, 30 days or this month.
 </td>
 <td width="50%" valign="top">
 <img src="docs/images/agents.png" alt="Agents page: sessions working now, by tool">
