@@ -65,6 +65,7 @@
   // ── choices (period, site, metric): remembered across visits ──
   let chosen = {};
   try { chosen = JSON.parse(localStorage.getItem('panel-choices')) || {}; } catch { /* no storage: use the default */ }
+  if (/^\d+d$/.test(chosen.period)) chosen.period = chosen.period.slice(0, -1); // saved as "7d" before the shared selector
   const visit = Object.fromEntries(new URLSearchParams(location.search)); // /seo?site=…&part=…&days=… opens with these, only for this visit
   const choice = (g) => { const v = [...g.children].map((b) => b.dataset.v); return [visit[g.dataset.op], chosen[g.dataset.op], g.dataset.p, v[0]].find((x) => v.includes(x)); };
   function applyChoices(c = document) {

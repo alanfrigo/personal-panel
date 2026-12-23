@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import ai
+import github
 import infra
 import core as n
 from i18n import LANG, T
@@ -22,6 +23,7 @@ versions = {}
 samples = {}     # agent -> {15 min block: seconds working}, measured by the dashboard itself
 orca_n = {}       # Orca activity blocks
 hermes_n = {}
+WINDOWS = ("24h", "7")  # periods offered for activity: what the dashboard measures by itself is kept for a week
 ORCA = n.HOME / ".orca"
 PROFILE = ORCA / "profiles/local-default/profile-state.db"
 
@@ -34,7 +36,7 @@ def cwd(p):
 
 
 def session(heading, where="", active=False, t=None, **k):
-    return {"heading": heading, "where": where, "active": active, "t": t, **k}
+    return {"heading": ai.short_title(heading) or where, "where": where, "active": active, "t": t, **k}
 
 
 def from_log(ident):
@@ -67,7 +69,7 @@ def ag_codex(ps):
                        "select id,title,name,updated_at,tokens_used,model,created_at from threads where cwd=? and archived=0 order by updated_at desc limit 1", (c,))
         x = r[0] if r else {}
         t = x.get("updated_at")
-        out.append(session(x.get("name") or x.get("title") or ai.folder_label(c), ai.folder_label(c), bool(t and time.time() - t < 60), t,
+        out.append(session(ai.short_title(x.get("name") or x.get("title")) or ai.folder_label(c), ai.folder_label(c), bool(t and time.time() - t < 60), t,
                         tk=x.get("tokens_used"), m=x.get("model"), start=x.get("created_at")))
     return {"sessions": out, "on": bool(out)}
 
@@ -133,6 +135,12 @@ last_sample = [0.0]
 last_write = [0.0]
 
 
+def counted(known, b, db, sql, unit):
+    """Events per 15 min block over a week. Closed blocks are kept: only the last two are read again."""
+    first = max(known) - 1 if known else b - 700
+    return {**{k: v for k, v in known.items() if b - 700 <= k < first}, **{int(r["b"]): r["n"] for r in n.query(db, sql, (first * unit,))}}
+
+
 def collect_live():
     global roster, orca_n, hermes_n
     ps, out = [p for p in infra.processes() if p["mine"]], []
@@ -148,9 +156,8 @@ def collect_live():
     dt = min(30, now - last_sample[0]) if last_sample[0] else 0
     last_sample[0] = now
     b = int(now // 900)
-    since = int((now - 26 * 3600) * 1000)
-    o = {r["b"]: r["n"] for r in n.query(ORCA / "agent-session-domain.db", "select saved_at/900000 b, count(*) n from journal_events where saved_at>? group by 1", (since,))}
-    h = {int(r["b"]): r["n"] for r in n.query(n.HOME / ".hermes/state.db", "select cast(timestamp/900 as int) b, count(*) n from messages where timestamp>? group by 1", (since / 1000,))}
+    o = counted(orca_n, b, ORCA / "agent-session-domain.db", "select saved_at/900000 b, count(*) n from journal_events where saved_at>=? group by 1", 900000)
+    h = counted(hermes_n, b, n.HOME / ".hermes/state.db", "select cast(timestamp/900 as int) b, count(*) n from messages where timestamp>=? group by 1", 900)
     with n.lock:
         for a in out:
             if any(s["active"] for s in a["sessions"]) and dt:
@@ -165,12 +172,12 @@ def collect_live():
         n.write_json(n.STATE / "activity.json", samples)
 
 
-def activity(name, blocks=96):
-    """Activity per 15 min block over 24 h: log events or, without them, time measured by the dashboard."""
-    end = int(time.time() // 900)
-    source = {"Orca": orca_n, "Hermes": hermes_n}.get(name) or {k: v[0] for k, v in ai.usage.get(name, {}).items()}
+def activity(name, w, cell):
+    """Activity since the period `w` started, in cells of `cell` 15 min blocks: log events or, without them, time measured by the dashboard."""
+    source = {"Orca": orca_n, "Hermes": hermes_n}.get(name) or {k: v[0] or 1 for k, v in ai.usage.get(name, {}).items()}
     am = samples.get(name, {})
-    return [source.get(b, 0) or am.get(str(b), 0) / 60 for b in range(end - blocks + 1, end + 1)]
+    v = [source.get(b, 0) or am.get(str(b), 0) / 60 for b in range(int(ai.reach(w)[0] // 900), int(time.time() // 900) + 1)]
+    return [sum(v[i:i + cell]) for i in range(0, len(v), cell)]
 
 
 # ── Orca bots ───────────────────────────────────────────────────
@@ -215,6 +222,22 @@ def occurrences(a, until):
                 if t > a["next_at"]:
                     out.append(t)
     return [t for t in sorted(out) if time.time() < t <= until]
+
+
+PR_REF = re.compile(r"github\.com/[\w.-]+/([\w.-]+)/pull/(\d+)|([\w.-]+)(?:\s+PR\s*#?|#)(\d+)\b", re.I)
+
+
+def over(i):
+    """Whether every PR an item is about was already merged or closed. Only the open ones are known, so any doubt means no."""
+    gh = github.data
+    if gh.get("error") or (gh.get("t") or 0) < max(i["start"] or 0, time.time() - 3600):
+        return False
+    found = [(a or c, int(b or d)) for a, b, c, d in PR_REF.findall(i["title"])]
+    for name, number in found:
+        rs = [r for r in gh["repos"] if r["name"].lower() == name.lower()]
+        if len(rs) != 1 or rs[0]["n_prs"] > len(rs[0]["prs"]) or any(p["number"] == number for p in rs[0]["prs"]):
+            return False
+    return bool(found) and not re.search(r"\bPR\b|#\d", PR_REF.sub("", i["title"]), re.I)
 
 
 STATES = {"planned": T("planned"), "working": T("in progress"), "waiting": T("waiting"), "needs_you": T("needs you"), "done": T("done"), "canceled": T("canceled")}

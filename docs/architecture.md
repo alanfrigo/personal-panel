@@ -35,9 +35,9 @@ The **collector** (Python, standard library plus `cryptography`) gathers the dat
 |---|---|---|---|
 | `ai.py` | quotas per account | each service's usage API, with the existing login | 3 min |
 | | tokens by tool, project and model | logs in `~/.claude`, `~/.omp`, `~/.codex`, `~/.hermes` | 30 s |
-| | 9router | `~/.9router/db/data.sqlite` | 30 s |
+| | 9router: use by model, client and connection | `~/.9router/db/data.sqlite`, only the requests since the last reading | 30 s |
 | `agents.py` | open sessions | processes and files of each agent | 10 s |
-| | Orca queue, bots and automations | `~/.orca` | 30 s |
+| | Orca queue, bots and automations; an item about a PR that is no longer open on GitHub is not counted as in progress | `~/.orca` | 30 s |
 | | installed versions | `--version` and the npm registry | 6 h |
 | `infra.py` | sites | one full visit to each | 1 min |
 | | domain expiry | RDAP, from the official registry in IANA's list | 6 h |
@@ -90,6 +90,8 @@ git commit -am "…" && git push
 The rehearsal uses the Glance, configuration and keys already installed on the machine, and a copy of the history.
 
 **New block on a page:** collect it in a module, keep it in a module variable under `n.lock`, schedule it in `serve()` in `panel.py` and draw it in `pages.py` with `block(...)`.
+
+**Period selector:** `periods(name, options)` draws it and `by_period(name, options, f)` calls `f` once per period; the browser shows the chosen one and remembers it under `name`, so give each card its own (`t-` on Today, `a-` on AI and Agents). Offer only periods the source really covers: AI use has 24 h, 7 days, 30 days and this month (`ai.WINDOWS`), agent activity has 24 h and 7 days (`agents.WINDOWS`). `ai.reach(w)` says when a period starts and which stretch it is compared with; the comparison only shows when the records go back that far, and Claude Code deletes its logs after 30 days.
 
 **New item on Today:** add an `add(severity, area, title, link, detail)` in `pending()`; severity 0 is urgent and 1 is a warning.
 

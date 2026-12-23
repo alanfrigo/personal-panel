@@ -13,6 +13,8 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
+from datetime import date, datetime
 from pathlib import Path
 
 import core as n
@@ -22,10 +24,21 @@ WARN, CRITICAL_AT = 75, 90
 accounts = {}    # key -> account with its windows
 hist = {}        # key -> {window: [[t, p], ...]}
 usage = {}       # tool -> {15 min block: [calls, tokens, generated, cache]}
-projects = {}    # (tool, project) -> {day: [calls, tokens, generated]}
-log_models = {}  # (tool, model) -> {day: [calls, tokens, generated, cache]}
+projects = {}    # (tool, project) -> {15 min block: [calls, tokens, generated, cache]}
+log_models = {}  # (tool, model) -> {15 min block: [calls, tokens, generated, cache]}
 sessions = []    # latest sessions, from every tool
 router = {}
+WINDOWS = ("24h", "7", "30", "mtd")  # periods offered for use
+
+
+def reach(w):
+    """When the period `w` starts, and the same stretch before it, up to the same time of day: (start, start before, end before)."""
+    now = time.time()
+    if w == "24h":
+        a = (now // 3600 - 23) * 3600
+        return a, a - 86400, now - 86400
+    a, b = (datetime(d.year, d.month, d.day).timestamp() for d, _ in n.span(w, date.today()))
+    return a, b, min(a, b + now - a)
 
 
 # ── quotas ──────────────────────────────────────────────────────
@@ -330,7 +343,7 @@ def add_usage(s, t, model, tot, out, cache):
     s["out"] += out
     s["start"] = min(s["start"] or t, t)
     s["end"] = max(s["end"] or t, t)
-    for target, k in ((s["b"], int(t // 900)), (s["m"], (model or "?", time.strftime("%Y-%m-%d", time.localtime(t))))):
+    for target, k in ((s["b"], int(t // 900)), (s["m"], (model or "?", int(t // 900)))):
         x = target.setdefault(k, [0, 0, 0, 0])
         x[0] += 1
         x[1] += tot
@@ -413,12 +426,35 @@ def folder_label(c):
     return p.name
 
 
+KEPT = 30 * 86400  # Claude Code deletes its logs after 30 days: anything older is only a part of what was used
+
+
+def first_use():
+    """When the logs on this machine start."""
+    return min((min(u) * 900 for u in usage.values() if u), default=None)
+
+
+def covered(t):
+    """Whether the logs really reach back to `t`, so that a period starting there can be compared."""
+    first = first_use()
+    return first is not None and first <= t >= time.time() - KEPT
+
+
+def short_title(t):
+    """A session title on one line. Tools without titles store the whole first message, which for an Orca worker starts with pages of instructions."""
+    t = t or ""
+    if t.lstrip().startswith("You are working inside Orca"):
+        t = t.partition("=== TASK ===")[2]
+    t = n.strip_md(next((l for l in t.splitlines() if l.strip()), "")[:400])
+    return t if len(t) <= 90 else t[:90].rsplit(" ", 1)[0].rstrip(",;:. ") + "…"
+
+
 bot_names = {}  # folder -> name, filled in by the agents module
 
 
 def collect_usage():
     global usage, projects, log_models, sessions
-    cutoff = time.time() - 31 * 86400
+    cutoff = time.time() - 32 * 86400  # the first of the month, seen from the end of its 31st day
     alive = set()
     for f, tool, read in log_sources():
         try:
@@ -446,7 +482,6 @@ def collect_usage():
     for f in [f for f in files if f not in alive]:
         del files[f]
     u, pj, ml, ss = {}, {}, {}, []
-    day = lambda b: time.strftime("%Y-%m-%d", time.localtime(b * 900))
 
     def merge(target, k, v):
         x = target.setdefault(k, [0] * len(v))
@@ -456,9 +491,9 @@ def collect_usage():
         s = a["s"]
         for b, v in s["b"].items():
             merge(u.setdefault(s["tool"], {}), b, v)
-            merge(pj.setdefault((s["tool"], folder_label(s["cwd"])), {}), day(b), v[:3])
-        for (m, d), v in s["m"].items():
-            merge(ml.setdefault((s["tool"], m), {}), d, v)
+            merge(pj.setdefault((s["tool"], folder_label(s["cwd"])), {}), b, v)
+        for (m, b), v in s["m"].items():
+            merge(ml.setdefault((s["tool"], m), {}), b, v)
     def union(x, y):
         """Adds two maps of lists without touching the originals."""
         r = {k: list(v) for k, v in x.items()}
@@ -479,8 +514,8 @@ def collect_usage():
             s = by_file.pop(f)
             parent.update(tk=parent["tk"] + s["tk"], out=parent["out"] + s["out"], n=parent["n"] + s["n"], subs=parent["subs"] + 1 + s["subs"],
                        end=max(parent["end"], s["end"]), b=union(parent["b"], s["b"]), m=union(parent["m"], s["m"]))
-    ss = [{"tool": s["tool"], "id": s["id"], "title": s["title"], "where": folder_label(s["cwd"]), "start": s["start"], "end": s["end"], "n": s["n"],
-           "tk": s["tk"], "out": s["out"], "subs": s["subs"], "m": max(s["m"], key=lambda k: s["m"][k][1])[0], "_b": s["b"], "_m": s["m"]} for s in by_file.values()]
+    ss = [{"tool": s["tool"], "id": s["id"], "title": short_title(s["title"]), "where": folder_label(s["cwd"]), "start": s["start"], "end": s["end"], "n": s["n"],
+           "tk": s["tk"], "out": s["out"], "subs": s["subs"], "m": max(ms, key=lambda k: ms[k][1]), "_b": s["b"], "ms": ms} for s in by_file.values() for ms in (by_model(s["m"]),)]
     g = counters.setdefault("g", {})
     totals_only = {}
     for tool, k, tot, out, cache, t, model, cwd, title, start, ch in from_totals():
@@ -492,10 +527,10 @@ def collect_usage():
             g[f"{tool}/{k}"] = prev
         for b, v in prev.get("b", {}).items():
             merge(u.setdefault(tool, {}), int(b), v)
-            merge(pj.setdefault((tool, folder_label(cwd)), {}), day(int(b)), v[:3])
-            merge(ml.setdefault((tool, model or "?"), {}), day(int(b)), v)
+            merge(pj.setdefault((tool, folder_label(cwd)), {}), int(b), v)
+            merge(ml.setdefault((tool, model or "?"), {}), int(b), v)
         if tot and t:
-            s = totals_only.setdefault((tool, k.split("/")[0]), {"tool": tool, "id": k.split("/")[0], "title": title or "", "where": folder_label(cwd), "start": start,
+            s = totals_only.setdefault((tool, k.split("/")[0]), {"tool": tool, "id": k.split("/")[0], "title": short_title(title), "where": folder_label(cwd), "start": start,
                                                           "end": t, "n": 0, "tk": 0, "out": 0, "subs": 0, "m": model, "largest": 0, "b": {}, "ms": {}})
             s.update(n=s["n"] + ch, tk=s["tk"] + tot, out=s["out"] + out, end=max(s["end"], t))
             merge(s["ms"], model or "?", [ch, tot, out, cache])
@@ -507,7 +542,7 @@ def collect_usage():
     ss = sorted(ss, key=lambda s: -s["end"])[:60]
     for s in ss:
         if "_b" in s:
-            s.update(b={b: v[1] for b, v in s.pop("_b").items()}, ms=by_model(s.pop("_m")))
+            s["b"] = {b: v[1] for b, v in s.pop("_b").items()}
     with n.lock:
         usage, projects, log_models, sessions = u, pj, ml, ss
     n.write_json(n.STATE / "usage-totals.json", counters)
@@ -517,6 +552,49 @@ def collect_usage():
 ROUTER = "http://127.0.0.1:20128"
 latencies = {}  # model -> [(t, first token, total)]
 lat_last = [""]
+spent = {}      # (15 min block, model, provider, connection, id of the key) -> [requests, tokens, generated, cache, cost, last request]
+read_up_to = [0]
+
+
+def read_router(q):
+    """Adds up only the requests that came in since the last reading: the table grows by thousands of rows a day."""
+    first = min(reach(w)[1] for w in WINDOWS)
+    ids = q("select min(id) a, max(id) z from usageHistory")[0]
+    if not ids["z"] or not ids["a"] <= read_up_to[0] <= ids["z"]:  # first reading, or its history was erased
+        spent.clear()
+        read_up_to[0] = 0
+    # the key itself never leaves the database: only its id, and later its name
+    for r in q("select cast(strftime('%s',u.timestamp) as int)/900 b, u.model m, u.provider p, u.connectionId c, k.id k, count(*) n, sum(u.promptTokens+u.completionTokens) tk, "
+               "sum(u.completionTokens) o, sum(coalesce(json_extract(u.tokens,'$.cached_tokens'),0)) ch, sum(u.cost) usd, max(cast(strftime('%s',u.timestamp) as int)) t "
+               "from usageHistory u left join apiKeys k on k.key=u.apiKey where u.id>? and u.id<=? and u.timestamp>=? group by 1,2,3,4,5",
+               read_up_to[0], ids["z"] or 0, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(first))):
+        x = spent.setdefault((r["b"], r["m"], r["p"], r["c"], r["k"]), [0] * 6)
+        x[:] = [*(a + (r[k] or 0) for a, k in zip(x, ("n", "tk", "o", "ch", "usd"))), max(x[5], r["t"])]
+    read_up_to[0] = ids["z"] or 0
+    for k in [k for k in spent if k[0] < first // 900]:
+        del spent[k]
+
+
+def router_periods(names, start):
+    """What went through 9router in each period: totals, totals of the period before, and use by model, client and connection."""
+    out = {}
+    for w in WINDOWS:
+        a, b0, b1 = reach(w)
+        r = {"tot": [0] * 6, "was": [0] * 6 if start is not None and start <= b0 else None, "models": {}, "clients": {}, "conns": {}}
+        for (b, m, p, c, k), v in spent.items():
+            if b * 900 >= a:
+                to = (r["tot"], r["models"].setdefault((m, p), [0] * 6), r["clients"].setdefault(names.get(k) or "no key", [0] * 6), r["conns"].setdefault(c, [0] * 6))
+            elif r["was"] and b0 <= b * 900 < b1:
+                to = (r["was"],)
+            else:
+                continue
+            for x in to:
+                x[:] = [*(i + j for i, j in zip(x[:5], v)), max(x[5], v[5])]
+        out[w] = r
+    blocks = Counter()
+    for k, v in spent.items():
+        blocks[k[0]] += v[0]
+    return {"by": out, "blocks": blocks, "since": start}
 
 
 def collect_router():
@@ -532,25 +610,14 @@ def collect_router():
     except Exception:
         ok = False
     ms = round((time.monotonic() - t) * 1000)
-    iso = lambda s: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(s))
-    today, epoch_sql, tok = iso(n.midnight()), "cast(strftime('%s',timestamp) as int)", "sum(promptTokens+completionTokens)"
     q = lambda s, *a: n.query(NINE_DB, s, a)
-    tz = -time.timezone if not time.localtime().tm_isdst else -time.altzone
-    hours = q(f"select {epoch_sql}/3600 h, provider p, count(*) n, {tok} tk, sum(cost) usd from usageHistory where timestamp>=? group by 1,2", iso(time.time() - 48 * 3600))
-    days = q(f"select date({epoch_sql}+{tz},'unixepoch') d, count(*) n, {tok} tk, sum(cost) usd from usageHistory where timestamp>=? group by 1", iso(n.midnight(-29)))
-    sql_m = (f"select model m, provider p, count(*) n, {tok} tk, sum(completionTokens) o, sum(coalesce(json_extract(tokens,'$.cached_tokens'),0)) c, "
-             "sum(cost) usd, max(timestamp) t from usageHistory where timestamp>=? group by 1,2 order by 4 desc")
-    models = {"today": q(sql_m, today), "7d": q(sql_m, iso(n.midnight(-6)))}
-    # the key itself never leaves the database: only its name
-    clients = q(f"select coalesce(k.name,'no key') k, count(*) n, {tok} tk, max(u.timestamp) t from usageHistory u left join apiKeys k on k.key=u.apiKey "
-                 "where u.timestamp>=? group by 1 order by 3 desc", iso(n.midnight(-6)))
-    by_conn = {r["c"]: r for r in q(f"select connectionId c, count(*) n, {tok} tk, max(timestamp) t from usageHistory where timestamp>=? group by 1", iso(n.midnight(-6)))}
+    read_router(q)
+    use = router_periods({r["id"]: r["name"] for r in q("select id,name from apiKeys")}, n.epoch(q("select min(timestamp) t from usageHistory")[0]["t"]))
     conns = []
     for c in q("select id,provider,name,email,authType,isActive,data from providerConnections order by provider"):
-        d, x = json.loads(c["data"]), by_conn.get(c["id"], {})
-        conns.append({"p": c["provider"], "name": c["name"] or c["email"] or "", "kind": c["authType"], "active": bool(c["isActive"]),
-                    "st": d.get("testStatus"), "error": d.get("lastError"), "te": n.epoch(d.get("lastErrorAt")) if d.get("lastErrorAt") else None,
-                    "n": x.get("n", 0), "tk": x.get("tk") or 0, "t": n.epoch(x["t"]) if x.get("t") else None})
+        d = json.loads(c["data"])
+        conns.append({"id": c["id"], "p": c["provider"], "name": c["name"] or c["email"] or "", "kind": c["authType"], "active": bool(c["isActive"]),
+                    "st": d.get("testStatus"), "error": d.get("lastError"), "te": n.epoch(d.get("lastErrorAt")) if d.get("lastErrorAt") else None})
     for r in q("select timestamp t, model m, json_extract(data,'$.latency.ttft') a, json_extract(data,'$.latency.total') b from requestDetails where timestamp>? order by timestamp", lat_last[0]):
         lat_last[0] = r["t"]
         if r["a"]:
@@ -560,11 +627,8 @@ def collect_router():
         v[:] = [x for x in v if x[0] > time.time() - 86400][-600:]
         if v:
             lat[m] = {"ttft": statistics.median(x[1] for x in v), "p95": sorted(x[2] for x in v)[int(.95 * (len(v) - 1))], "n": len(v)}
-    dh = next((d for d in days if d["d"] == time.strftime("%Y-%m-%d")), {"n": 0, "tk": 0, "usd": 0})
-    last = q("select timestamp t from usageHistory order by id desc limit 1")
     with n.lock:
-        router = {"ok": ok, "ms": ms, "n": dh["n"], "tk": dh["tk"] or 0, "usd": dh["usd"] or 0, "last": n.epoch(last[0]["t"]) if last else None,
-                  "hours": hours, "days": days, "models": models, "clients": clients, "conns": conns, "lat": lat,
+        router = {"ok": ok, "ms": ms, **use, "conns": conns, "lat": lat,
                   "failures": [c for c in conns if c["active"] and c["st"] not in ("active", None)]}
 
 
