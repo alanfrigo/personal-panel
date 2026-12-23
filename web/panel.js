@@ -330,7 +330,7 @@
 
   // ── side sheet ──
   const sheet = el('dialog', { className: 'sheet' }), search = el('dialog', { className: 'finder' });
-  let openId = null, raw = '';
+  let openId = null, raw = '', opener = null;
   sheet.tabIndex = -1;
   const sheetTemplate = (id) => { const t = id && document.getElementById(id); return t?.nodeName === 'TEMPLATE' ? t : null; };
   const fill = (t) => {
@@ -346,7 +346,7 @@
   }
   function goToHash() {
     const id = decodeURIComponent(location.hash.slice(1)), t = sheetTemplate(id);
-    if (t) { openId = id; fill(t); if (!sheet.open) sheet.showModal(); sheet.focus({ preventScroll: true }); sheet.scrollTop = 0; sheet.setAttribute('aria-label', $('h2', sheet)?.textContent || ''); return; }
+    if (t) { if (!sheet.open) opener = document.activeElement; openId = id; fill(t); if (!sheet.open) sheet.showModal(); sheet.focus({ preventScroll: true }); sheet.scrollTop = 0; sheet.setAttribute('aria-label', $('h2', sheet)?.textContent || ''); return; }
     if (sheet.open) sheet.close();
     const e = id && (document.getElementById(id) || $(`section[id^="${CSS.escape(id)}-"]`));
     if (e) {
@@ -355,7 +355,7 @@
       e.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' }); e.classList.add('blink'); setTimeout(() => e.classList.remove('blink'), 1700);
     }
   }
-  sheet.addEventListener('close', () => { openId = null; if (sheetTemplate(decodeURIComponent(location.hash.slice(1)))) history.replaceState(null, '', location.pathname + location.search); });
+  sheet.addEventListener('close', () => { const from = opener?.matches?.('a') && opener.isConnected ? opener : document.querySelector(`a[href$="#${CSS.escape(openId || '')}"]`); from?.focus({ preventScroll: true }); openId = null; if (sheetTemplate(decodeURIComponent(location.hash.slice(1)))) history.replaceState(null, '', location.pathname + location.search); });
   for (const d of [sheet, search]) d.addEventListener('click', (e) => { if (e.target === d) { const r = d.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close(); } });
   addEventListener('hashchange', goToHash);
   document.addEventListener('click', (e) => {

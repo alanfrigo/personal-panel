@@ -989,19 +989,25 @@ def page_code():
         return screen("code", "", T("Reading repositories"), e(gh.data.get("error") or T("The first reading takes a few seconds.")))
     cr, al = sum(gh.severe(r)[0] for r in at), sum(gh.severe(r)[1] for r in at)
     failing = [r for r in at if r["ci"] in ("FAILURE", "ERROR")]
+    broken = [p["ci"] in ("FAILURE", "ERROR") for r in rs for p in r["prs"]]
+    con = sum(p["conflict"] for r in rs for p in r["prs"])
+    stuck = sum(p["conflict"] or b for p, b in zip((p for r in rs for p in r["prs"]), broken))
     if cr:
         headline = f"<b>{NUMBERS.get(cr, cr)}</b> {T("{} {}", T('critical vulnerability#2') if cr == 1 else T('critical vulnerabilities#2'), T('open') if cr == 1 else T('open#2'))}"
     elif failing:
         headline = f"{T("Broken build in")} <b>{e(failing[0]['name'])}</b>"
+    elif stuck:
+        headline = f"<b>{NUMBERS.get(stuck, stuck)}</b> {T("PR stuck") if stuck == 1 else T("PRs stuck")}"
+    elif al:
+        headline = f"<b>{NUMBERS.get(al, al)}</b> {T("high-severity alert") if al == 1 else T("high-severity alerts")}"
     else:
         headline = f"{T("Code")} <b>{T("in good shape")}</b>"
     ap = []
     if failing and cr:
         ap.append(T("Build failing in {}.", e(', '.join(r['name'] for r in failing))))
     if al:
-        ap.append(f"{n.plural(al, T('more is high severity'), T('more are high severity'))}.")
-    con = sum(p["conflict"] for r in rs for p in r["prs"])
-    ap.append(f"{n.plural(sum(r['n_prs'] for r in rs), T('open PR'), T('open PRs'))}" + (T(", {} with conflicts.", con) if con else "."))
+        ap.append(f"{n.plural(al, T('more is high severity'), T('more are high severity')) if cr else n.plural(al, T('high-severity alert'), T('high-severity alerts'))}.")
+    ap.append(f"{n.plural(sum(r['n_prs'] for r in rs), T('open PR'), T('open PRs'))}" + (T(", {} with conflicts", con) if con else "") + (T(", {} failing checks", sum(broken)) if any(broken) else "") + ".")
     if gh.data.get("error"):
         ap.append(e(L(gh.data["error"])) + ".")
     # commit calendar: one repository per row
@@ -1134,7 +1140,7 @@ def site_panel(s):
         # the last two hours of Analytics are still being processed
         val = today_[:max(0, last - 1)]
         cmp_ = f"{delta(sum(x or 0 for x in val), sum(yesterday[:len(val)]), label=T(' vs yesterday at this time'))}" if len(val) > 2 else ""
-        sr = [{"n": T("Today"), "c": "var(--c)", "v": today_}, {"n": T("Yesterday"), "c": "var(--text3)", "v": yesterday, "tr": 1}]
+        sr = [{"n": T("Today"), "c": "var(--c)", "v": val + [None] * (24 - len(val))}, {"n": T("Yesterday"), "c": "var(--text3)", "v": yesterday, "tr": 1}]
         body += block(T("Visitors today, hour by hour"), f'<p class="line">{cmp_}</p>{legend(sr)}{chart("area", sr, [f"{i}h" for i in range(24)], "int", T("Visitors per hour"), 430)}', "l8", T("Analytics takes a few hours to settle the latest numbers"))
     # what works and what does not
     if g:
