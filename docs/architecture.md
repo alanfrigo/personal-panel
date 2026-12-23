@@ -41,9 +41,9 @@ The **collector** (Python, standard library plus `cryptography`) gathers the dat
 | | installed versions | `--version` and the npm registry | 6 h |
 | `infra.py` | sites | one full visit to each | 1 min |
 | | domain expiry | RDAP, from the official registry in IANA's list | 6 h |
-| | Dokploy | the server's API | 1 min, slow parts from 3 min to 1 h |
+| | Dokploy | the server's API, and a log of deploys kept here, because Dokploy deletes the old ones | 1 min, slow parts from 3 min to 1 h |
 | | tailnet, processes | `tailscale status`, `/proc` | 1 min, 30 s |
-| | CPU, memory, network | `/proc` | 5 s |
+| | CPU, memory, network | `/proc` | 5 s, kept as 10 min averages for 7 days |
 | `github.py` | repositories of organizations | GitHub's GraphQL, through `gh` | 5 min |
 | `agenda.py` | calendars, with repetitions and exceptions | each `.ics` link | 5 min |
 | `projects.py` | progress, milestones, stories and artwork of projects | the project folder, or a copy of its remote when that is newer ([how](projects.md)) | 5 min |
@@ -64,6 +64,21 @@ Calendar reminders are the browser's job: `live.json` carries the events of the 
 - **A failing source does not take the page down:** the last reading stays, with a notice.
 - **AI quotas without insisting.** Restarting does not repeat recent queries. If a service asks to wait, the dashboard waits 5 to 30 min, and only says so when the last reading is more than half an hour old.
 - **Missing is not an error.** A program that is not on the machine does not show up.
+
+## Periods
+
+A card that can show more than one period uses `periods(name, options)` for the buttons and `by_period(name, options, f)` for the content: every period is in the HTML, and the browser shows the chosen one and remembers it under `name`. Each place has its own name (`t-` on Today, `i-` on Infra).
+
+What Infra keeps in the state folder, and for how long:
+
+| File | What | How long |
+|---|---|---|
+| `history.json` | checks and response of each site, every 30 min | 7 days |
+| `sites.json` | checks and response of each site, per day; outages | 90 days |
+| `machine.json`, `machine-history.json` | CPU, memory and network, every 30 s and every 10 min | 1 hour, 7 days |
+| `deploys.json` | deploys of each Dokploy server | 90 days |
+
+A period the history does not cover is never passed off as complete: a time without readings stays empty, the uptime says how many days it covers, and a deploy period only becomes an option when the log covers all of it.
 
 ## Languages
 

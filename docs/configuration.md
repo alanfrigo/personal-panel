@@ -40,7 +40,7 @@ name = "My site"
 url = "https://example.com"
 ```
 
-With the command: `panel site https://example.com "My site"`. The dashboard makes one visit per minute and measures response time, uptime, certificate, domain expiry and `noindex`. The order in the file is the order on screen.
+With the command: `panel site https://example.com "My site"`. The dashboard makes one visit per minute and measures response time, uptime, certificate, domain expiry and `noindex`. The order in the file is the order on screen. Response and uptime can be seen over 24 hours, 7 days or 30 days, on Today, on Infra and in each site's sheet; the browser remembers the choice made in each place.
 
 The domain expiry comes from the official registry of each ending (`.com`, `.org`, `.dev`…). Some registries do not publish it, and then the column stays empty.
 
