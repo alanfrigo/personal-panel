@@ -1,16 +1,17 @@
 """GitHub, organization repositories only: vulnerabilities, builds, PRs and commits. Uses the `gh` login, queries only."""
-import collections
 import concurrent.futures as cf
 import json
 import os
 import subprocess
 import time
+from datetime import date, datetime, timedelta
 
 import core as n
 
 data = {}
 ACTIVE = 90 * 86400
-DAYS = 30
+DAYS = 31  # a whole month
+PAGES = 10  # of 100 commits per repository
 
 REPOS = """query($f:String){viewer{login repositories(first:100,after:$f,isArchived:false,
 ownerAffiliations:[ORGANIZATION_MEMBER,COLLABORATOR]){pageInfo{hasNextPage endCursor}
@@ -19,11 +20,13 @@ DETAIL = """query($o:String!,$r:String!,$d:GitTimestamp!){repository(owner:$o,na
 primaryLanguage{name} issues(states:OPEN){totalCount} refs(refPrefix:"refs/heads/",first:1){totalCount} latestRelease{tagName publishedAt url}
 defaultBranchRef{name target{... on Commit{committedDate statusCheckRollup{state contexts(first:20){nodes{__typename
 ... on StatusContext{context state description targetUrl} ... on CheckRun{name conclusion detailsUrl}}}}
-history(first:100,since:$d){totalCount nodes{oid url committedDate messageHeadline author{name user{login}}}}}}}
+history(first:100,since:$d){totalCount pageInfo{hasNextPage endCursor} nodes{oid url committedDate messageHeadline author{name user{login}}}}}}}
 pullRequests(states:OPEN,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url createdAt updatedAt isDraft mergeable additions deletions
 author{login} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}
 vulnerabilityAlerts(first:100,states:OPEN){totalCount nodes{number createdAt securityAdvisory{summary permalink}
 securityVulnerability{severity vulnerableVersionRange firstPatchedVersion{identifier} package{name}}}}}}"""
+LOG = """query($o:String!,$r:String!,$d:GitTimestamp!,$a:String){repository(owner:$o,name:$r){defaultBranchRef{target{... on Commit{
+history(first:100,since:$d,after:$a){pageInfo{hasNextPage endCursor} nodes{committedDate author{name user{login}}}}}}}}}"""
 REVIEWS = """{search(query:"is:open is:pr review-requested:@me archived:false",type:ISSUE,first:50){
 nodes{... on PullRequest{number title url createdAt repository{name isInOrganization}}}}}"""
 SEVERITY = {"CRITICAL": 0, "HIGH": 1, "MODERATE": 2, "LOW": 3}
@@ -58,8 +61,15 @@ def one_repo(name):
     bad = [{"name": c.get("context") or c.get("name"), "detail": c.get("description") or "", "url": c.get("targetUrl") or c.get("detailsUrl")}
             for c in (ck.get("contexts") or {}).get("nodes", []) if (c.get("state") or c.get("conclusion")) in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED")]
     hs = target.get("history") or {"totalCount": 0, "nodes": []}
+    who = lambda c: (c["author"].get("user") or {}).get("login") or c["author"].get("name") or "?"
+    log, page = [[n.epoch(c["committedDate"]), who(c)] for c in hs["nodes"]], hs.get("pageInfo") or {}
+    for _ in range(PAGES - 1):  # a busy repository goes well past the first 100
+        if not page.get("hasNextPage"):
+            break
+        more = gql(LOG, o=owner, r=r, d=since, a=page["endCursor"])["repository"]["defaultBranchRef"]["target"]["history"]
+        log, page = log + [[n.epoch(c["committedDate"]), who(c)] for c in more["nodes"]], more["pageInfo"]
     cms = [{"t": n.epoch(c["committedDate"]), "title": c["messageHeadline"], "url": c["url"], "sha": c["oid"][:7],
-            "by": (c["author"].get("user") or {}).get("login") or c["author"].get("name") or "?"} for c in hs["nodes"]]
+            "by": who(c)} for c in hs["nodes"]]
     prs = [{"number": p["number"], "title": p["title"], "url": p["url"], "start": n.epoch(p["createdAt"]), "t": n.epoch(p["updatedAt"]), "drafts": p["isDraft"],
             "conflict": p["mergeable"] == "CONFLICTING", "additions": p["additions"], "deletions": p["deletions"], "by": (p["author"] or {}).get("login") or "?",
             "ci": ((p["commits"]["nodes"] or [{"commit": {}}])[0]["commit"].get("statusCheckRollup") or {}).get("state")} for p in x["pullRequests"]["nodes"]]
@@ -67,10 +77,9 @@ def one_repo(name):
            "url": v["securityAdvisory"]["permalink"], "fix": (v["securityVulnerability"]["firstPatchedVersion"] or {}).get("identifier"), "t": n.epoch(v["createdAt"])}
           for v in x["vulnerabilityAlerts"]["nodes"]]
     vs.sort(key=lambda v: (SEVERITY.get(v["g"], 9), v["package"]))
-    days = collections.Counter(time.strftime("%Y-%m-%d", time.localtime(c["t"])) for c in cms)
     return {"id": n.slug(x["name"]), "name": x["name"], "org": owner, "url": x["url"], "push": n.epoch(x["pushedAt"]), "lang": (x["primaryLanguage"] or {}).get("name"),
             "desc": x["description"], "issues": x["issues"]["totalCount"], "branches": x["refs"]["totalCount"], "ver": x["latestRelease"], "branch": ref.get("name"),
-            "ci": ck.get("state"), "ci_failures": bad, "last": n.epoch(target.get("committedDate")), "n_commits": hs["totalCount"], "commits": cms, "days": dict(days),
+            "ci": ck.get("state"), "ci_failures": bad, "last": n.epoch(target.get("committedDate")), "commits": cms, "log": log,
             "prs": prs, "n_prs": x["pullRequests"]["totalCount"], "vulns": vs, "n_vulns": x["vulnerabilityAlerts"]["totalCount"]}
 
 
@@ -102,6 +111,12 @@ def collect():
 
 def active_repos():
     return [r for r in data.get("repos", []) if time.time() - (r["last"] or 0) < ACTIVE]
+
+
+def log(r, first=None):
+    """[when, who] of each commit since the day `first`; without it, the last 30 days."""
+    t = datetime.combine(first or date.today() - timedelta(29), datetime.min.time()).timestamp()
+    return [x for x in r.get("log") or [[c["t"], c["by"]] for c in r["commits"]] if x[0] >= t]
 
 
 def severe(r):

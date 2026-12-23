@@ -64,7 +64,7 @@ Your GitHub organizations: commits, pull requests, builds and serious vulnerabil
 <td valign="top">
 <img src="docs/images/seo.png" alt="SEO page: search clicks, chart and main numbers for the selected site">
 <h3>SEO</h3>
-Search Console, Analytics and Raptive side by side, per site and period: what works, what fell, what is almost at the top, revenue and people reading right now.
+Search Console, Analytics and Raptive side by side, per site and period: what works, what fell, what is almost at the top, revenue, where the month is heading and people reading right now.
 </td>
 <td valign="top">
 <img src="docs/images/sheet.png" alt="Side sheet of a site with uptime, response time and certificate">

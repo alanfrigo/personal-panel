@@ -23,7 +23,7 @@ data = {}   # site id -> {source: {t, d, error, missing}}
 live = {}    # site id -> visitors right now
 inspected = {}  # url -> {t, ok, st, seen}
 articles = {}  # site id -> {url: [published, title]}
-WINDOWS = (7, 28, 90)
+WINDOWS = ("7", "28", "mtd", "90")
 KEEP_DAYS = 182
 RAPTIVE = "https://publisher-api.raptive.com"
 GSC = "https://www.googleapis.com/webmasters/v3/sites"
@@ -95,12 +95,6 @@ def domain(u):
     u = u.removeprefix("sc-domain:")
     h = urllib.parse.urlparse(u).hostname if "://" in u else u.strip("/")
     return (h or "").removeprefix("www.")
-
-
-def period(end, days):
-    """(current, previous), each `days` long, the current one ending at `end`."""
-    start = end - timedelta(days - 1)
-    return (start, end), (start - timedelta(days), start - timedelta(1))
 
 
 def daily_series(mapping, end, size=KEEP_DAYS):
@@ -177,7 +171,7 @@ def col_gsc(s):
         return [(k, a.get(k, zero), b.get(k, zero)) for k in a.keys() | b.keys()]
 
     def window(d):
-        at, an = period(end, d)
+        at, an = n.span(d, end)
         with cf.ThreadPoolExecutor(6) as ex:
             f = {(dim, i): ex.submit(q, *per, [dim], lim) for dim, lim in (("page", 5000), ("query", 5000), ("device", 10), ("country", 60)) for i, per in enumerate((at, an))}
             v = {k: x.result() for k, x in f.items()}
@@ -201,7 +195,7 @@ def col_gsc(s):
                 "devices": pair(compare(v["device", 0], v["device", 1])), "country": pair(compare(v["country", 0], v["country", 1])),
                 "by_language": sorted(([k, *x] for k, x in by_language.items() if x[0] or x[1]), key=lambda x: -x[1]), "n_pages": sum(x["clicks"] > 0 for x in v["page", 0]), "n_searches": len(v["query", 0])}
     for d in WINDOWS:
-        r["f"][str(d)] = window(d)
+        r["f"][d] = window(d)
     return r
 
 
@@ -254,7 +248,7 @@ def col_ga4(s):
             org[d] = int(v)
     r = {"end": end.isoformat(), "org": daily_series(org, end), "tot": daily_series(tot, end), "f": {}}
     for f in WINDOWS:
-        at, an = period(end, f)
+        at, an = n.span(f, end)
         per = [{"startDate": p[0].isoformat(), "endDate": p[1].isoformat()} for p in (at, an)]
         ses = {"dateRanges": per, "metrics": [{"name": "sessions"}], "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}]}
         reqs = [{**ses, "metrics": [{"name": "sessions"}, {"name": "engagedSessions"}], "dimensions": [{"name": "country"}], "limit": "100"}, {**ses, "dimensions": [{"name": "deviceCategory"}], "limit": "10"},
@@ -284,7 +278,7 @@ def col_ga4(s):
         robot = [{k: y[i] for k, y in pa.items() if y[i] >= 100 and y[2 + i] < .1 * y[i]} for i in (0, 1)]
         totals = {("an" if ds[0] == "date_range_1" else "at"): v for ds, v in rows(rs[4])}
         total = lambda m, p: sum(v for d, v in m.items() if p[0].isoformat() <= d <= p[1].isoformat())
-        r["f"][str(f)] = {"channels": sorted(([k, total(m, at), total(m, an)] for k, m in channels.items() if total(m, at) or total(m, an)), key=lambda x: -x[1])[:9],
+        r["f"][f] = {"channels": sorted(([k, total(m, at), total(m, an)] for k, m in channels.items() if total(m, at) or total(m, an)), key=lambda x: -x[1])[:9],
                           "country": [[k, y[0], y[1], round(100 * y[2] / y[0]) if y[0] else 0] for k, y in sorted(pa.items(), key=lambda z: -z[1][0])[:8]],
                           "robots": [sum(robot[0].values()), sum(robot[1].values()), sorted(robot[0], key=lambda k: -robot[0][k])[:3]], "devices": pair(rs[1], 4), "ai": pair(rs[2], 6), "pgs": sorted(([k, *v] for k, v in pgs.items()), key=lambda x: -x[1])[:10], "totals": totals}
     # by hour, in the property's time zone: becomes the curve of the day
@@ -341,7 +335,7 @@ def col_raptive(s):
 
     def cut(f, route, name, m, **k):
         """One breakdown of revenue. A route this site does not have returns an empty list."""
-        (a, b), _ = period(end, f)
+        (a, b), _ = n.span(f, end)
         try:
             v = read(route, startDate=max(a.isoformat(), first_day), endDate=b.isoformat(), **k)
         except urllib.error.HTTPError as e:
@@ -359,7 +353,7 @@ def col_raptive(s):
     with cf.ThreadPoolExecutor(4) as ex:
         fs = {(f, k): ex.submit(cut, f, route, name, m, **p) for f in WINDOWS for k, (route, name, m, p) in routes.items()}
         for (f, k), x in fs.items():
-            r["f"].setdefault(str(f), {})[k] = x.result()
+            r["f"].setdefault(f, {})[k] = x.result()
     return r
 
 
@@ -409,7 +403,7 @@ def col_posts(s):
     if s.get("auto"):
         raise NotConnected("no-feed")
     zero = n.midnight()
-    start = n.midnight(-27)
+    start = n.midnight(-30)  # enough for a whole month
     cache = articles.setdefault(s["id"], n.read_json(n.STATE / f"posts-{s['id']}.json", {}))
     try:
         items, remaining = read_sitemap(s, start, cache)
@@ -418,9 +412,9 @@ def col_posts(s):
         n.log("sitemap", s["id"], repr(e))
         items, remaining = {}, None
     items.update(read_feed(s["feed"], start))
-    days = [0] * 28
+    days = [0] * 31
     for t, _ in items.values():
-        days[(datetime.fromtimestamp(t).date() - date.today()).days + 27] += 1
+        days[(datetime.fromtimestamp(t).date() - date.today()).days + 30] += 1
     translated = []
     for u in s.get("translation_feeds", []):
         try:
@@ -587,13 +581,38 @@ def d(sid, source):
     return (data.get(sid, {}).get(source) or {}).get("d")
 
 
-def total(v, window, skip=0):
-    end = len(v) - skip * window
-    return sum(v[max(0, end - window):end])
+def total(v, w, end, skip=0):
+    """Sum of a daily series, whose last value is the day `end`, over a period (skip=1: the one before it)."""
+    return sum(n.cut(v, w, date.fromisoformat(end), skip))
+
+
+def revenue():
+    """Daily revenue of every site together, up to the last day all of them have closed: (end, values, [(site, end, values)])."""
+    by_site = [(s, r["end"], r["g"]) for s in sites() if (r := d(s["id"], "raptive"))]
+    if not by_site:
+        return None
+    end = min(e for _, e, _ in by_site)
+    by_site = [(s, end, v[:len(v) - (date.fromisoformat(e) - date.fromisoformat(end)).days]) for s, e, v in by_site]
+    size = min(len(v) for *_, v in by_site)
+    return end, [round(sum(x), 2) for x in zip(*(v[-size:] for *_, v in by_site))], by_site
+
+
+def month_pace(v, end):
+    """(where this month closes at the average of the last 7 days, its last day, total of the month before)."""
+    day = date.fromisoformat(end)
+    (first, _), (before, _) = n.span("mtd", day)
+    last = (first + timedelta(31)).replace(day=1) - timedelta(1)
+    size = (first - before).days
+    whole = v[len(v) - day.day - size:len(v) - day.day] if len(v) >= day.day + size else []
+    return sum(v[-day.day:]) + (last - day).days * sum(v[-7:]) / 7, last, sum(whole)
 
 
 def load():
     x = n.read_json(n.STATE / "seo.json", {})
     data.update(x.get("data", {}))
+    for sources in data.values():  # a period added by an update is read right away
+        for r in sources.values():
+            if "f" in (r.get("d") or {}) and set(WINDOWS) - set(r["d"]["f"]):
+                r["t"] = 0
     inspected.update(x.get("inspected", {}))
     found.update(x.get("found", {}))

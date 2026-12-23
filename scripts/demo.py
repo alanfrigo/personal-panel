@@ -249,7 +249,7 @@ PEOPLE = ["maya", "leo", "ines", "tom"]
 
 def repo(name, lang, desc, per_day, ci="SUCCESS", prs=(), vulns=()):
     url, commits = f"https://github.example/acme/{name}", []
-    for back in range(28):
+    for back in range(31):
         for _ in range(max(0, int(rnd.gauss(per_day, per_day * .8)) if (today - timedelta(back)).weekday() < 5 else rnd.random() < .2)):
             t = min(NOW - 300, n.midnight(-back) + rnd.gauss(14, 3) * HOUR) - (0 if back else rnd.uniform(0, 3 * HOUR))
             commits.append({"t": t, "title": rnd.choice(COMMITS), "url": url, "sha": hexid(7), "by": rnd.choice(PEOPLE)})
@@ -257,7 +257,7 @@ def repo(name, lang, desc, per_day, ci="SUCCESS", prs=(), vulns=()):
     ps = [{"number": q, "title": t, "url": url, "start": NOW - a * DAY, "t": NOW - a * DAY / 3, "drafts": dr, "conflict": cf, "additions": ad, "deletions": de, "by": rnd.choice(PEOPLE), "ci": c} for q, t, a, dr, cf, ad, de, c in prs]
     vs = [{"g": g, "package": p, "title": t, "url": url, "fix": f, "t": NOW - 4 * DAY} for g, p, t, f in vulns]
     return {"id": n.slug(name), "name": name, "org": "acme", "url": url, "push": commits[0]["t"], "lang": lang, "desc": desc, "issues": rnd.randint(2, 24), "branches": rnd.randint(2, 14), "ver": {"tagName": f"v{rnd.randint(1, 4)}.{rnd.randint(0, 9)}.0", "url": url, "publishedAt": datetime.fromtimestamp(NOW - 5 * DAY).astimezone().isoformat()},
-            "branch": "main", "ci": ci, "ci_failures": [{"name": "e2e", "detail": "2 tests failed", "url": url}] if ci == "FAILURE" else [], "last": commits[0]["t"], "n_commits": len(commits), "commits": commits[:100], "days": dict(Counter(time.strftime("%Y-%m-%d", time.localtime(c["t"])) for c in commits)),
+            "branch": "main", "ci": ci, "ci_failures": [{"name": "e2e", "detail": "2 tests failed", "url": url}] if ci == "FAILURE" else [], "last": commits[0]["t"], "commits": commits[:100], "log": [[c["t"], c["by"]] for c in commits],
             "prs": ps, "n_prs": len(ps), "vulns": vs, "n_vulns": len(vs)}
 
 
@@ -286,33 +286,33 @@ def seo_site(ident, dom, scale, posts, queries, scheduled=(), drafts=(), revenue
     org, tot = series(1050 * scale), series(1900 * scale)
     gs, ga, rv = {}, {}, {}
     for f in seo.WINDOWS:
-        k = f / 28
+        size = today.day if f == "mtd" else int(f)
+        k = size / 28
         now_ = [int(x * scale * k) for x in (2900, 2100, 1650, 1200, 940, 700, 520, 410, 300, 210)]
         row = lambda names, sign: [[(a := int(v * .3)) * sign, v if sign > 0 else v - a, v - a if sign > 0 else v, nm, round(3 + j * .9, 1), round(3.6 + j * .9, 1)] for j, (v, nm) in enumerate(zip(now_, names))]
-        gs[str(f)] = {"up": row(pages, 1)[:8], "down": row(pages[::-1], -1)[3:8], "queries_up": row(queries, 1)[:8], "queries_down": row(queries[::-1], -1)[4:8],
+        gs[f] = {"up": row(pages, 1)[:8], "down": row(pages[::-1], -1)[3:8], "queries_up": row(queries, 1)[:8], "queries_down": row(queries[::-1], -1)[4:8],
                       "near": [[q, int(9000 * scale * k / (j + 1)), int(180 * scale * k / (j + 1)), round(6.1 + j * 1.3, 1)] for j, q in enumerate(queries)], "weak": [[u, int(12000 * scale * k / (j + 1)), 1.1, round(3.2 + j, 1), int(520 * scale * k / (j + 1))] for j, u in enumerate(pages[2:8])],
                       "devices": [["MOBILE", int(17000 * scale * k), int(14800 * scale * k), int(6e5 * scale * k)], ["DESKTOP", int(9100 * scale * k), int(8900 * scale * k), int(3e5 * scale * k)], ["TABLET", int(700 * scale * k), int(760 * scale * k), int(2e4 * scale * k)]],
                       "country": [[a, int(b * scale * k), int(b * .88 * scale * k), int(b * 34 * scale * k)] for a, b in (("usa", 11200), ("gbr", 4300), ("can", 3100), ("deu", 1900), ("aus", 1500), ("nld", 900), ("bra", 700), ("jpn", 480))],
                       "by_language": [["en", int(23000 * scale * k), int(20500 * scale * k)], ["de", int(2100 * scale * k), int(1500 * scale * k)], ["es", int(1700 * scale * k), int(1250 * scale * k)]], "n_pages": 340, "n_searches": 2900}
-        v = sum(tot[-f:])
-        b = sum(tot[-2 * f:-f]) if 2 * f <= 182 else 0
-        ga[str(f)] = {"channels": [[a, int(v * s), int(b * s * g)] for a, s, g in (("Organic Search", .57, .93), ("Direct", .19, 1.02), ("Referral", .09, .8), ("Organic Social", .08, .9), ("Email", .04, .7), ("AI Assistant", .03, .5))],
+        v, b = (sum(n.cut(tot, f, today - timedelta(1), skip)) for skip in (0, 1))
+        ga[f] = {"channels": [[a, int(v * s), int(b * s * g)] for a, s, g in (("Organic Search", .57, .93), ("Direct", .19, 1.02), ("Referral", .09, .8), ("Organic Social", .08, .9), ("Email", .04, .7), ("AI Assistant", .03, .5))],
                       "country": [[a, int(v * s), int(b * s), g] for a, s, g in (("United States", .41, 63), ("United Kingdom", .15, 61), ("Canada", .11, 66), ("Germany", .07, 58), ("Australia", .05, 60), ("Netherlands", .03, 57))], "robots": [0, 0, []],
                       "devices": [["mobile", int(v * .62), int(b * .6)], ["desktop", int(v * .34), int(b * .36)], ["tablet", int(v * .04), int(b * .04)]], "ai": [["chatgpt.com", int(v * .017), int(b * .009)], ["perplexity.ai", int(v * .008), int(b * .005)], ["gemini.google.com", int(v * .005), int(b * .002)]],
                       "pgs": [[u.replace(url, "/"), int(v * .09 / (j + 1)), int(b * .08 / (j + 1)), 140 - 9 * j] for j, u in enumerate(pages)], "totals": {"at": [v, v * .8, .61, 128.0, v * 2.1], "an": [b, b * .8, .58, 119.0, b * 2.0]}}
         if revenue:
-            g = 46 * f
+            g = 46 * size * scale
             cut = lambda names, s: [[nm, round(g * s / (j + 1), 2), round(24 - 2.1 * j, 2), int(g * s * 45 / (j + 1))] for j, nm in enumerate(names)]
-            rv[str(f)] = {"pgs": cut(pages, .24), "devices": cut(["Mobile", "Desktop", "Tablet"], .5), "traffic": cut(["Google Search", "Direct", "Google Discover", "Pinterest", "Facebook"], .42), "country": cut(["United States", "United Kingdom", "Canada", "Australia", "Germany"], .43),
+            rv[f] = {"pgs": cut(pages, .24), "devices": cut(["Mobile", "Desktop", "Tablet"], .5), "traffic": cut(["Google Search", "Direct", "Google Discover", "Pinterest", "Facebook"], .42), "country": cut(["United States", "United Kingdom", "Canada", "Australia", "Germany"], .43),
                           "cat": cut(["Routes", "Gear", "Maps", "Food"], .46), "ad_units": cut(["Content", "Footer", "Sidebar", "Video"], .47)}
     sources = seo.data.setdefault(ident, {})
     sources["gsc"] = ok({"end": iso(2), "c": c, "i": i, "p": p, "f": gs})
     sources["recent"] = ok({"hours": [[int(NOW // HOUR - k) * HOUR, int(38 * scale * wave(NOW - k * HOUR)), int(1300 * scale * wave(NOW - k * HOUR))] for k in range(76, 3, -1)], "page": {u: [int(60 * scale / (j + 1)), int(2100 * scale / (j + 1)), round(5 + j * .8, 1)] for j, u in enumerate(pages)},
                              "sitemaps": [{"url": url + "sitemap.xml", "read_at": NOW - 5 * HOUR, "errors": 0, "notices": 0, "urls": int(860 * scale)}]})
     sources["ga4"] = ok({"end": iso(1), "org": org, "tot": tot, "f": ga, "hours": [[int(NOW // HOUR - k) * HOUR, int(130 * scale * wave(NOW - k * HOUR) * rnd.uniform(.85, 1.15))] for k in range(76, -1, -1)]})
-    sources["raptive"] = ok({"end": iso(2), "g": series(44, .6, .1, digits=2), "pv": series(2100), "f": rv}) if revenue else {"t": NOW, "ok": None, "d": None, "error": None, "missing": None}
+    sources["raptive"] = ok({"end": iso(2), "g": series(44 * scale, .6, .1, digits=2), "pv": series(2100), "f": rv}) if revenue else {"t": NOW, "ok": None, "d": None, "error": None, "missing": None}
     times = [min(NOW - 1500 - 900 * j, midnight + (9 + 3.2 * j) * HOUR) if j < 2 else midnight - (j - 1.4) * DAY / 1.6 for j in range(len(posts))]
-    sources["posts"] = ok({"day": today.isoformat(), "days": [rnd.choice([1, 1, 2, 2, 3, 4]) for _ in range(27)] + [2], "remaining": 0, "translated": [[times[0], "de"], [times[0], "es"]], "posts": [{"t": t, "title": x, "url": u} for t, x, u in zip(times, posts, pages)]})
+    sources["posts"] = ok({"day": today.isoformat(), "days": [rnd.choice([1, 1, 2, 2, 3, 4]) for _ in range(30)] + [2], "remaining": 0, "translated": [[times[0], "de"], [times[0], "es"]], "posts": [{"t": t, "title": x, "url": u} for t, x, u in zip(times, posts, pages)]})
     for j, u in enumerate(pages):
         seo.inspected[u] = {"t": NOW, "ok": j != 1, "st": "Submitted and indexed" if j != 1 else "Discovered - currently not indexed", "seen": NOW - 3 * HOUR}
     sources["schedule"] = ok({"scheduled": [{"t": NOW + h * HOUR, "title": t, "loc": "en", "id": k} for k, (h, t) in enumerate(scheduled)], "drafts": [{"id": 50 + k, "title": t, "loc": lo, "st": "draft", "t": NOW - (k + 1) * 9 * HOUR} for k, (t, lo) in enumerate(drafts)]})

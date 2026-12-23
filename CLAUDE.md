@@ -9,6 +9,12 @@ A personal dashboard on top of Glance. Read `docs/architecture.md` before changi
 - Changed an option, command, data source or flow? Update the documentation in the same commit.
 - Changed the look? Retake the images with `scripts/screenshots.cjs`, always from `scripts/demo.sh`, never from the real dashboard.
 
+## Periods
+
+- A card with a period uses `periods(name, …)` for the buttons and `by_period(name, …, f)` for the content (`ui.py`). The name is what the browser remembers: `t-` for cards on Today, and one prefix per page.
+- Dates come from `n.span` and `n.cut`, and `cutDays` in `panel.js` follows the same rule. `mtd` is this month so far, compared with the same days of last month.
+- Offer only periods the stored data covers.
+
 ## Privacy
 
 Treat this repository as public. Nothing personal goes into files, images, commit messages, branch names or authorship: domains, sites, servers, IPs, machine and tailnet names, e-mails, clients, organizations, repositories, keys. Use `example.com`, generic names, and GitHub's `noreply` e-mail in commits. `scripts/privacy.py` compares the files and the history with the machine's real data.
